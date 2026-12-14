@@ -1,0 +1,212 @@
+#!/usr/bin/env node
+// Claude Code FALSO, só para os testes do runner. Grava o argv e os NOMES das variáveis de
+// ambiente em FAKE_LOG (nunca os valores, exceto uma lista curta de variáveis sem segredo),
+// emula `auth status --json`, `auth login` (com hiperlink OSC 8) e o TUI interativo, que
+// dispara os hooks do --settings como o Claude de verdade faz.
+const fs = require("fs");
+const cp = require("child_process");
+
+const argv = process.argv.slice(2);
+const VALORES_SEGUROS = ["CLAUDE_CONFIG_DIR", "TELEGRAM_STATE_DIR", "IS_SANDBOX", "BROWSER", "HOME", "DGCHAT_AGENT"];
+
+function registrar(extra) {
+  if (!process.env.FAKE_LOG) return;
+  const valores = {};
+  for (const k of VALORES_SEGUROS) if (process.env[k] !== undefined) valores[k] = process.env[k];
+  fs.appendFileSync(
+    process.env.FAKE_LOG,
+    JSON.stringify({ bin: "claude", argv, cwd: process.cwd(), env: Object.keys(process.env).sort(), valores, ...extra }) + "\n",
+  );
+}
+
+if (argv[0] === "auth" && argv[1] === "status") {
+  registrar({ modo: "auth-status" });
+  // FAKE_CLAUDE_STATUS_ATRASO_MS: simula uma conferência lenta (testes de concorrência).
+  const atraso = Number(process.env.FAKE_CLAUDE_STATUS_ATRASO_MS || 0);
+  if (atraso > 0) require("node:child_process").spawnSync("sleep", [String(atraso / 1000)]);
+  process.stdout.write(
+    process.env.FAKE_CLAUDE_STATUS ||
+      JSON.stringify({
+        loggedIn: true,
+        authMethod: "claude.ai",
+        apiProvider: "firstParty",
+        email: "fulano.de.tal@example.com",
+        orgId: "org-0123456789abcdef",
+        orgName: "Organizacao Exemplo",
+        subscriptionType: "max",
+      }) + "\n",
+  );
+  process.exit(0);
+}
+
+if (argv[0] === "auth" && argv[1] === "login") {
+  registrar({ modo: "auth-login" });
+  const link = "https://claude.com/cai/oauth/authorize?code=true&client_id=abc123&state=xyz789";
+  process.stdout.write("Opening browser to sign in...\n");
+  process.stdout.write(`\u001b]8;;${link}\u0007If the browser did not open, visit: ${link}\u001b]8;;\u0007\n`);
+  process.stdout.write("Paste code here if prompted > ");
+  let buf = "";
+  process.stdin.on("data", (d) => {
+    buf += d.toString();
+    if (!/[\r\n]/.test(buf)) return;
+    const codigo = buf.trim();
+    registrar({ modo: "auth-login-codigo", codigo });
+    if (process.env.FAKE_LOGIN_FAIL) process.exit(1);
+    const dir = process.env.CLAUDE_CONFIG_DIR;
+    if (dir) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(dir + "/.credentials.json", '{"claudeAiOauth":{"accessToken":"x"}}');
+    }
+    process.exit(0);
+  });
+  setInterval(() => {}, 1000);
+  return;
+}
+
+// --- TUI interativo ---
+registrar({ modo: "interativo" });
+const iSettings = argv.indexOf("--settings");
+let hooks = {};
+let pulaAvisoBypass = false;
+let pulaAvisoAuto = false;
+if (iSettings >= 0) {
+  try {
+    const conf = JSON.parse(fs.readFileSync(argv[iSettings + 1], "utf8"));
+    hooks = conf.hooks || {};
+    pulaAvisoBypass = conf.skipDangerousModePermissionPrompt === true;
+    pulaAvisoAuto = conf.skipAutoPermissionPrompt === true;
+  } catch (e) {
+    process.stderr.write("fake claude: settings ilegivel: " + e.message + "\n");
+  }
+}
+const iSid = argv.indexOf("--session-id") >= 0 ? argv.indexOf("--session-id") : argv.indexOf("--resume");
+const sessionId = iSid >= 0 ? argv[iSid + 1] : "sem-id";
+
+// FAKE_SEM_HOOKS=1: nenhum hook sai (nem SessionStart), como um agente sem hooks ou com os hooks travados.
+// FAKE_NAO_CONFIRMA=1: o SessionStart sai, mas o UserPromptSubmit e o Stop não (o recibo nunca chega).
+function disparar(evento, extra) {
+  if (process.env.FAKE_SEM_HOOKS) return;
+  if (process.env.FAKE_NAO_CONFIRMA && evento !== "SessionStart") return;
+  const grupo = (hooks[evento] || [])[0];
+  if (!grupo) return;
+  for (const h of grupo.hooks) {
+    cp.spawnSync("/bin/sh", ["-c", h.command], { input: JSON.stringify({ session_id: sessionId, cwd: process.cwd(), ...extra }), timeout: 5000 });
+  }
+}
+
+// FAKE_AVISO_BYPASS=1: como o Claude 2.x, abre o aviso do modo Bypass Permissions a menos que o
+// settings traga skipDangerousModePermissionPrompt. Qualquer tecla recebida ali fica registrada.
+if (process.env.FAKE_AVISO_BYPASS && !pulaAvisoBypass) {
+  registrar({ modo: "aviso-bypass" });
+  process.stdout.write(
+    "\u001b[2J\u001b[HWARNING: Claude Code running in Bypass Permissions mode\r\n\r\n" +
+      "\u001b[1C1.\u001b[1CNo,\u001b[1Cexit\r\n  2.\u001b[1CYes,\u001b[1CI\u001b[1Caccept\r\n",
+  );
+  if (process.stdin.isTTY) process.stdin.setRawMode(true);
+  process.stdin.on("data", (d) => registrar({ modo: "tecla-no-aviso", bytes: d.length }));
+  process.on("SIGTERM", () => process.exit(0));
+  setInterval(() => {}, 1000);
+  return;
+}
+
+// FAKE_DIALOGO_CONFIANCA=1: como o Claude 2.1.326, abre o diálogo de confiança de pasta no boot.
+if (process.env.FAKE_DIALOGO_CONFIANCA) {
+  registrar({ modo: "dialogo-confianca" });
+  process.stdout.write(
+    "\u001b[2J\u001b[H" + process.cwd() + "\r\n\r\n Is this a directory you created or one you trust?\r\n\r\n" +
+      " \u276f 1.\u001b[1CNo,\u001b[1Cexit\r\n   2.\u001b[1CYes,\u001b[1CI\u001b[1Ctrust\u001b[1Cthis\u001b[1Cfolder\r\n",
+  );
+  if (process.stdin.isTTY) process.stdin.setRawMode(true);
+  process.stdin.on("data", (d) => registrar({ modo: "tecla-no-aviso", bytes: d.length }));
+  process.on("SIGTERM", () => process.exit(0));
+  setInterval(() => {}, 1000);
+  return;
+}
+
+process.stdout.write("fake claude pronto\r\n");
+// FAKE_PROMPT_PRONTO=1: desenha o rodapé do prompt pronto, como o Claude de verdade quando termina de subir.
+// Sem ele, a caixa de composição sai com o rodapé do modo bypass ("⏵⏵ bypass permissions on"), que não é o texto que o runner usa para
+// declarar o agente idle: o runner só escreve o texto com a caixa identificada na tela, e o CLI de verdade a mostra desde que sobe.
+process.stdout.write(process.env.FAKE_PROMPT_PRONTO ? "\u276f \r\n? for shortcuts\r\n" : "\u276f \r\n  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)\r\n");
+if (process.env.FAKE_IMPRIMIR) {
+  // O texto sai em dois pedaços, com um intervalo no meio, como um segredo partido na saída do PTY.
+  const t = process.env.FAKE_IMPRIMIR;
+  const meio = Math.floor(t.length / 2);
+  process.stdout.write(t.slice(0, meio));
+  setTimeout(() => process.stdout.write(t.slice(meio) + "\r\ntexto final sk-"), 30);
+}
+setTimeout(() => disparar("SessionStart", { source: "startup" }), Number(process.env.FAKE_SESSIONSTART_MS || 150));
+
+// FAKE_AVISO_AUTO=1: como o Claude 2.1.312, abre a pergunta de primeira vez do auto mode DEPOIS do
+// SessionStart (a menos que o settings traga skipAutoPermissionPrompt). Enquanto ela está aberta, o
+// texto digitado não vira turno: cada tecla fica registrada como "tecla-no-aviso".
+let avisoAutoAberto = false;
+if (process.env.FAKE_AVISO_AUTO && !pulaAvisoAuto) {
+  setTimeout(() => {
+    avisoAutoAberto = true;
+    registrar({ modo: "aviso-auto" });
+    process.stdout.write(
+      "\u001b[2J\u001b[HMake auto mode your default permission mode?\r\n\r\n" +
+        "Auto mode lets Claude handle permission prompts automatically.\r\n" +
+        "\u001b[1C\u276f Yes, set auto mode as my default permission mode\r\n  No, keep Default\r\n",
+    );
+  }, Number(process.env.FAKE_SESSIONSTART_MS || 150) + 100);
+}
+
+let linha = "";
+// FAKE_IGNORA_ENTER=n: os n primeiros Enters não enviam nada e o texto continua na caixa (o Enter "engolido" do TUI real).
+let ignorarEnters = Number(process.env.FAKE_IGNORA_ENTER || 0);
+// Como o TUI de verdade, redesenha a caixa de composição a cada tecla: o runner olha a tela antes de repetir um Enter.
+function desenharCaixa() {
+  process.stdout.write("\u001b[2J\u001b[H\u276f " + linha + "\r\n? for shortcuts\r\n");
+}
+// FAKE_DIALOGO_APOS_ENTER=1: depois do primeiro Enter abre um diálogo de permissão por cima, sem apagar a caixa.
+let dialogoAposEnter = process.env.FAKE_DIALOGO_APOS_ENTER === "1";
+let dialogoAbertoAposEnter = false;
+if (process.stdin.isTTY) process.stdin.setRawMode(true);
+process.stdin.on("data", (d) => {
+  if (avisoAutoAberto) {
+    // A tecla "2" ("No, keep ...") fecha a pergunta e o TUI volta a desenhar o prompt normal.
+    if (d.toString() !== "2") return registrar({ modo: "tecla-no-aviso", bytes: d.length });
+    avisoAutoAberto = false;
+    registrar({ modo: "aviso-auto-fechado" });
+    process.stdout.write("\u001b[2J\u001b[H\u276f \r\n? for shortcuts " + "\r\n");
+    return;
+  }
+  for (const ch of d.toString()) {
+    if (ch === "\r" || ch === "\n") {
+      const texto = linha.trim();
+      if (dialogoAposEnter) {
+        dialogoAposEnter = false;
+        registrar({ modo: "enter-no-dialogo", texto });
+        process.stdout.write("\u001b[2J\u001b[H" + "\u276f " + linha + "\r\n\r\n Do you want to proceed?\r\n \u276f 1. Yes\r\n   2. No\r\n Esc to cancel\r\n");
+        dialogoAbertoAposEnter = true;
+        continue;
+      }
+      if (dialogoAbertoAposEnter) { registrar({ modo: "tecla-no-dialogo", bytes: 1 }); continue; }
+      if (texto && ignorarEnters > 0) { ignorarEnters -= 1; continue; }
+      linha = "";
+      if (!texto) continue; // Enter com a caixa vazia não faz nada
+      registrar({ modo: "prompt", texto });
+      desenharCaixa();
+      // FAKE_ACEITA_APOS_MS: o recibo (UserPromptSubmit) só sai tanto tempo depois do Enter.
+      setTimeout(() => {
+        disparar("UserPromptSubmit", {});
+        setTimeout(() => disparar("Stop", {}), Number(process.env.FAKE_TURN_MS || 150));
+      }, Number(process.env.FAKE_ACEITA_APOS_MS || 0));
+    } else {
+      if (ch >= " ") linha += ch; // teclas de controle (Esc) não viram texto na caixa, como no TUI de verdade
+    }
+  }
+  if (!dialogoAbertoAposEnter) desenharCaixa();
+});
+process.on("SIGTERM", () => process.exit(0));
+// Filho no mesmo grupo que ignora o SIGHUP do fechamento do terminal (como os servidores MCP do claude de verdade): o teste mata só o líder e
+// confere que o filho não sobrevive à reação do runner.
+if (process.env.FAKE_FILHO_PIDFILE) {
+  const filho = cp.spawn("/bin/sh", ["-c", "trap '' HUP; exec sleep 300"], { stdio: "ignore" });
+  fs.writeFileSync(process.env.FAKE_FILHO_PIDFILE, String(filho.pid));
+}
+// Teimoso: ignora o SIGHUP que o node-pty manda no kill(), como um CLI que não larga o terminal.
+if (process.env.FAKE_IGNORAR_HUP) process.on("SIGHUP", () => {});
+setInterval(() => {}, 1000);

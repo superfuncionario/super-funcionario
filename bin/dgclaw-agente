@@ -1,0 +1,693 @@
+#!/usr/bin/env bash
+# dgclaw-agente: comandos do agente Super Funcionário que rodam DENTRO do container, como usuario "agente".
+#
+# Uso:
+#   dgclaw-agente canal telegram token              (token do bot pelo stdin)
+#   dgclaw-agente canal telegram conferir          (confere o token guardado em $HOME/.dgclaw/telegram/.env e imprime o @ do bot)
+#   dgclaw-agente canal telegram parear [--confirmar <chat_id>]
+#   dgclaw-agente canal telegram ligar
+#   dgclaw-agente canal telegram desligar [--apagar]
+#   dgclaw-agente canal whatsapp parear <numero-secundario>   (imprime so o codigo de pareamento)
+#   dgclaw-agente canal whatsapp permitir <numero-do-dono>
+#   dgclaw-agente canal whatsapp remover <numero>
+#   dgclaw-agente canal whatsapp grupo (listar | liberar <id> | remover <id>)   (grupos em que o agente pode escrever pela Z-API)
+#   dgclaw-agente canal whatsapp ligar
+#   dgclaw-agente canal whatsapp desligar [--apagar]
+#   dgclaw-agente canal whatsapp retomar                      (libera os envios travados pelas travas contra banimento)
+#   dgclaw-agente canal status
+#
+# Variaveis de ambiente:
+#   HOME                       casa do agente (estado em $HOME/.dgclaw)
+#   DGCLAW_TIPO                "admin" bloqueia o comando (Admin nao tem canal externo)
+#   DGCLAW_RUNNER_URL          endereco do runner (ex.: http://127.0.0.1:4100)
+#   DGCLAW_AGENTE_ID           id do agente no runner
+#   RUNNER_TOKEN_FILE          arquivo com o Bearer do runner (DGCLAW_RUNNER_TOKEN_FILE também vale)
+#   DGCLAW_TELEGRAM_API        base da API do Telegram (padrao https://api.telegram.org)
+#   DGCLAW_WHATSAPP_PONTE      caminho do ponte.mjs (padrao: canais/whatsapp/ponte.mjs ao lado deste repo,
+#                              com reserva em /opt/dgclaw/app/canais/whatsapp/ponte.mjs)
+#   DGCLAW_SYSTEMCTL           comando do systemctl, lido como palavras (padrao "sudo -n systemctl")
+#   DGCLAW_WHATSAPP_ESPERA     segundos de espera pelo codigo de pareamento (padrao 45)
+#   DGCLAW_UID                 so para testes: substitui o resultado de "id -u"
+#
+# Codigos de saida (valem para todos os canais): 0 ok, 1 erro de uso ou de dado, 2 recusado (Admin), 3 canal salvo mas
+# o reinicio nao foi pedido (sem arquivo de acesso ao runner), 4 canal salvo mas o runner
+# nao respondeu.
+set -euo pipefail
+umask 077
+
+API="${DGCLAW_TELEGRAM_API:-https://api.telegram.org}"
+API="${API%/}"
+DIR="$HOME/.dgclaw"
+TGDIR="$DIR/telegram"
+ENVF="$TGDIR/.env"
+ACCESS="$TGDIR/access.json"
+CANAIS="$DIR/canais.json"
+WADIR="$DIR/whatsapp"
+WALOG="$DIR/logs/whatsapp-pareamento.log"
+UNIDADE="dgclaw-whatsapp"
+PADRAO_BOT='^[0-9]{6,12}:[A-Za-z0-9_-]{30,}$'
+
+erro() { echo "dgclaw-agente: $*" >&2; }
+die() { erro "$*"; exit "${CODIGO:-1}"; }
+
+# Recusa no Admin
+uid="${DGCLAW_UID:-$(id -u)}"
+if [ "${DGCLAW_TIPO:-}" = "admin" ] || [ "$uid" = "0" ]; then
+  CODIGO=2 die "o Admin nao tem canal externo. Canais como Telegram sao dos agentes de trabalho. Abra o agente de trabalho que vai receber o canal e peca la."
+fi
+
+command -v node >/dev/null || die "o node nao foi encontrado no container, e ele e necessario para ler as respostas do Telegram. Avise quem mantem a imagem do agente."
+command -v curl >/dev/null || die "o curl nao foi encontrado no container. Avise quem mantem a imagem do agente."
+
+# Le o valor salvo em .env (so dentro do script; nunca vai para argv nem para a saida)
+ler_salvo() {
+  [ -f "$ENVF" ] || return 1
+  # Sem a linha o grep sai com 1: o teste -n logo abaixo trata o caso e devolve erro ao chamador.
+  local l; l="$(grep -m1 '^TELEGRAM_BOT_TOKEN=' "$ENVF" || true)"
+  [ -n "$l" ] || return 1
+  printf '%s' "${l#TELEGRAM_BOT_TOKEN=}"
+}
+
+# Chama a API do Telegram sem pôr o segredo no argv: a URL vai para o curl pelo stdin (-K -).
+# O stderr do curl fica suprimido porque a mensagem de erro dele pode citar a URL com o token;
+# quem chama detecta a falha pelo codigo de saida e explica o que fazer.
+tg() { # $1 = metodo ; segredo do bot em $BOT
+  printf 'url = "%s/bot%s/%s"\n' "$API" "$BOT" "$1" | curl -sS --max-time 20 -K - 2>/dev/null
+}
+
+# Le um JSON (stdin) e avalia o corpo JS recebido, com o JSON em "d"
+js() {
+  node -e '
+    let s = "";
+    process.stdin.on("data", c => { s += c; }).on("end", () => {
+      let d;
+      try { d = JSON.parse(s); } catch (e) { console.log(""); return; }
+      const f = new Function("d", process.argv[1]);
+      const r = f(d);
+      console.log(r === undefined || r === null ? "" : r);
+    });' "$1"
+}
+
+escrever_atomico() { # [--duravel] $1 destino ; conteudo no stdin. --duravel: sync do temporario antes do mv e da pasta depois.
+  local duravel=0 dest tmp
+  if [ "${1:-}" = "--duravel" ]; then duravel=1; shift; fi
+  dest="$1"
+  mkdir -p "$(dirname "$dest")"
+  tmp="$(mktemp "$dest.XXXXXX")" || return 1
+  # Cada passo e conferido a mao: em contexto "||" o bash ignora o set -e dentro da funcao, e uma copia
+  # incompleta (disco cheio) chegaria ao mv e trocaria o arquivo bom por um pela metade.
+  if ! cat > "$tmp" || ! chmod 600 "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if [ "$duravel" = 1 ] && ! sync "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if ! mv -f "$tmp" "$dest"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  # Depois do mv a lista nova ja vale; se o sync da pasta falhar, a alteracao nao e confirmada (codigo 1).
+  if [ "$duravel" = 1 ] && ! sync "$(dirname "$dest")"; then
+    erro "a lista foi gravada, mas nao consegui confirmar no disco (o sync da pasta falhou). Confira a lista e repita se preciso."
+    return 1
+  fi
+}
+
+garantir_pasta_tg() { mkdir -p "$TGDIR"; chmod 700 "$DIR" "$TGDIR"; }
+
+cmd_token() {
+  local entrada
+  # read sai com 1 se o stdin acabar sem quebra de linha; o conteudo lido vale e a checagem de vazio vem logo abaixo.
+  IFS= read -r entrada || true
+  entrada="${entrada%$'\r'}"
+  [ -n "$entrada" ] || die "nenhum token chegou pelo stdin. Passe o token do BotFather por pipe, sem colocar no comando."
+  if ! [[ "$entrada" =~ $PADRAO_BOT ]]; then
+    die "o texto recebido nao parece um token do BotFather (formato esperado: numeros, dois pontos e letras, como 123456789:AAH...). Peca ao dono para copiar o token inteiro da mensagem do @BotFather."
+  fi
+  BOT="$entrada"
+  local resp ok user
+  resp="$(tg getMe)" || die "nao consegui falar com o Telegram em $API. Confira a conexao do container com a internet e tente de novo."
+  ok="$(printf '%s' "$resp" | js 'return d.ok')"
+  if [ "$ok" != "true" ]; then
+    die "o Telegram recusou o token (getMe nao retornou ok). Provavelmente o token foi copiado errado ou o bot foi apagado no BotFather. Peca ao dono para conferir ou gerar outro com /token."
+  fi
+  user="$(printf '%s' "$resp" | js 'return d.result && d.result.username')"
+  [ -n "$user" ] || die "o Telegram aceitou o token mas nao informou o @username do bot. Tente de novo."
+  garantir_pasta_tg
+  printf 'TELEGRAM_BOT_TOKEN=%s\n' "$entrada" | escrever_atomico "$ENVF"
+  echo "@$user"
+}
+
+# Confere o token que o Super Funcionário Web guardou no .env (o agente nunca ve o token cru).
+cmd_conferir() {
+  [ -f "$ENVF" ] || die "nenhum token guardado ainda; peca ao dono para colar o token do BotFather na conversa do Super Funcionário. Ele e guardado sozinho e o token nao passa por aqui."
+  BOT="$(ler_salvo)" || die "o arquivo $ENVF existe, mas nao tem a linha TELEGRAM_BOT_TOKEN=. Peca ao dono para colar o token do BotFather na conversa do Super Funcionário de novo."
+  # Sem o modo do arquivo a checagem de permissao e apenas pulada (o aviso abaixo e so um reforco).
+  local modo; modo="$(stat -c %a "$ENVF" 2>/dev/null || true)"
+  if [ -n "$modo" ] && [ "$modo" != "600" ]; then
+    erro "aviso: $ENVF esta com permissao $modo e deveria ser 600. Rode 'chmod 600 $ENVF'. O conteudo nao foi mostrado."
+  fi
+  local resp ok user
+  resp="$(tg getMe)" || die "nao consegui falar com o Telegram em $API. Confira a conexao do container com a internet e tente de novo."
+  ok="$(printf '%s' "$resp" | js 'return d.ok')"
+  if [ "$ok" != "true" ]; then
+    die "o Telegram recusou o token (getMe nao retornou ok). Provavelmente o token foi copiado errado ou o bot foi apagado no BotFather. Peca ao dono para conferir ou gerar outro com /token."
+  fi
+  user="$(printf '%s' "$resp" | js 'return d.result && d.result.username')"
+  [ -n "$user" ] || die "o Telegram aceitou o token mas nao informou o @username do bot. Tente de novo."
+  echo "@$user"
+  echo "ok: o token guardado e valido."
+}
+
+cmd_parear() {
+  if [ "${1:-}" = "--confirmar" ]; then
+    local chat="${2:-}"
+    [[ "$chat" =~ ^-?[0-9]+$ ]] || die "o chat_id para confirmar deve ser um numero (recebido: '${chat}'). Rode 'canal telegram parear' para ver os ids."
+    garantir_pasta_tg
+    CHAT="$chat" node -e '
+      const a = { dmPolicy: "allowlist", allowFrom: [process.env.CHAT], groups: {}, pending: {} };
+      process.stdout.write(JSON.stringify(a, null, 2) + "\n");' | escrever_atomico "$ACCESS"
+    echo "Pareado: so o chat $chat pode falar com o agente pelo Telegram."
+    return 0
+  fi
+  BOT="$(ler_salvo)" || die "ainda nao ha token salvo. Rode antes 'canal telegram token' com o token do BotFather."
+  local resp ok n
+  resp="$(tg getUpdates)" || die "nao consegui falar com o Telegram em $API. Confira a conexao do container e tente de novo."
+  ok="$(printf '%s' "$resp" | js 'return d.ok')"
+  [ "$ok" = "true" ] || die "o Telegram nao devolveu as mensagens (getUpdates falhou). Se o canal ja estiver ligado, desligue antes de parear. Se nao, confira se o token continua valido."
+  n="$(printf '%s' "$resp" | js 'return (d.result||[]).filter(u=>u.message&&u.message.chat&&u.message.chat.type==="private").length')"
+  if [ "$n" = "0" ]; then
+    die "ninguem escreveu para o bot ainda. Peca ao dono para abrir o bot no Telegram, tocar em Iniciar e mandar um 'oi', e rode de novo."
+  fi
+  printf '%s' "$resp" | js '
+    const seen = {}; const out = [];
+    for (const u of d.result || []) {
+      const m = u.message;
+      if (!m || !m.chat || m.chat.type !== "private") continue;
+      const f = m.from || m.chat; const id = String(m.chat.id);
+      if (seen[id]) continue; seen[id] = 1;
+      out.push({ chat_id: id, nome: [f.first_name, f.last_name].filter(Boolean).join(" "), username: f.username ? "@" + f.username : null });
+    }
+    return JSON.stringify({ pessoas: out }, null, 2);'
+}
+
+salvar_canais() { # $1 true|false
+  mkdir -p "$DIR"; chmod 700 "$DIR"
+  LIGADO="$1" ESTADO="$TGDIR" ARQ="$CANAIS" node -e '
+    const fs = require("fs"); let c = {};
+    try { c = JSON.parse(fs.readFileSync(process.env.ARQ, "utf8")); } catch (e) {}
+    c.versao = 1;
+    c.telegram = Object.assign({}, c.telegram, { ligado: process.env.LIGADO === "true", estado_dir: process.env.ESTADO });
+    process.stdout.write(JSON.stringify(c, null, 2) + "\n");' | escrever_atomico "$CANAIS"
+}
+
+pedir_reinicio() {
+  local url="${DGCLAW_RUNNER_URL:-}" id="${DGCLAW_AGENTE_ID:-}" arq="" bearer code
+  # RUNNER_TOKEN_FILE é o nome que o runner e o instalador usam; o outro fica por compatibilidade
+  for c in "${RUNNER_TOKEN_FILE:-}" "${DGCLAW_RUNNER_TOKEN_FILE:-}"; do
+    if [ -n "$c" ] && [ -r "$c" ]; then arq="$c"; break; fi
+  done
+  if [ -z "$url" ] || [ -z "$id" ] || [ -z "$arq" ] || [ ! -r "$arq" ]; then
+    erro "o canal foi salvo, mas nao consegui pedir o reinicio ao runner (falta DGCLAW_RUNNER_URL, DGCLAW_AGENTE_ID ou um arquivo legivel em RUNNER_TOKEN_FILE). Peca ao dono para tocar no botao 'Reiniciar' do painel; a mudanca vale a partir do proximo inicio."
+    return 3
+  fi
+  bearer="$(tr -d '\r\n' < "$arq")"
+  # stderr do curl suprimido (a mensagem pode citar o Bearer); a falha vira code=000 e o case abaixo explica.
+  code="$(printf 'url = "%s/api/agents/%s/reiniciar"\nrequest = "POST"\nheader = "Authorization: Bearer %s"\nwrite-out = "%%{http_code}"\noutput = "/dev/null"\n' "${url%/}" "$id" "$bearer" | curl -sS --max-time 20 -K - 2>/dev/null)" || code="000"
+  case "$code" in
+    2??) echo "Reinicio pedido ao runner: a sessao volta em alguns segundos, na mesma conversa." ;;
+    000) erro "o canal foi salvo, mas o runner nao respondeu em $url. Peca ao dono para tocar em 'Reiniciar' no painel."; return 4 ;;
+    *) erro "o canal foi salvo, mas o runner respondeu HTTP $code ao pedido de reinicio. Peca ao dono para tocar em 'Reiniciar' no painel."; return 4 ;;
+  esac
+}
+
+cmd_ligar() {
+  ler_salvo >/dev/null || die "nao posso ligar: falta o token do bot. Rode 'canal telegram token' primeiro."
+  [ -f "$ACCESS" ] || die "nao posso ligar: falta a allowlist (quem pode falar com o agente). Rode 'canal telegram parear' e depois 'parear --confirmar <chat_id>'."
+  local n; n="$(js 'return (d.allowFrom||[]).length' < "$ACCESS")"
+  # 2>/dev/null cala o erro do [ ] quando n nao e numero; o die ao lado ja diz o que fazer.
+  [ "${n:-0}" -ge 1 ] 2>/dev/null || die "nao posso ligar: a allowlist esta vazia. Rode 'canal telegram parear --confirmar <chat_id>'."
+  salvar_canais true
+  echo "Telegram ligado."
+  pedir_reinicio || exit $?
+}
+
+cmd_desligar() {
+  salvar_canais false
+  if [ "${1:-}" = "--apagar" ]; then
+    # TGDIR e sempre $HOME/.dgclaw/telegram, a pasta que este comando mesmo cria
+    rm -rf -- "$TGDIR"
+    echo "Telegram desligado e dados apagados (token e allowlist)."
+  else
+    echo "Telegram desligado. Token e allowlist continuam guardados."
+  fi
+  pedir_reinicio || exit $?
+}
+
+# ---------------------------------------------------------------- WhatsApp
+
+# Acha a ponte: variavel de teste, depois o repo deste script (pelo realpath), depois a reserva da imagem.
+achar_ponte() {
+  local aqui
+  if [ -n "${DGCLAW_WHATSAPP_PONTE:-}" ]; then PONTE="$DGCLAW_WHATSAPP_PONTE"; return 0; fi
+  aqui="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
+  PONTE="$aqui/../canais/whatsapp/ponte.mjs"
+  [ -f "$PONTE" ] || PONTE="/opt/dgclaw/app/canais/whatsapp/ponte.mjs"
+}
+
+# Monta o comando do systemctl como palavras (padrao: sudo -n systemctl)
+montar_systemctl() { read -r -a SC <<< "${DGCLAW_SYSTEMCTL:-sudo -n systemctl}"; }
+
+# Normaliza um numero para so digitos com codigo de pais (a saida e sem "+"). Erra dizendo o que recebeu.
+normalizar() { # $1 = o que o dono digitou
+  local bruto="$1" d
+  d="$(printf '%s' "$bruto" | tr -d ' \t.()+-')"
+  if ! [[ "$d" =~ ^[0-9]{10,15}$ ]]; then
+    die "numero de WhatsApp invalido: recebi '${bruto:0:40}'. Preciso de 10 a 15 digitos com DDD, no formato +55 11 98765-4321 (espacos, tracos e parenteses podem ficar)."
+  fi
+  # sem "+" e com 10 ou 11 digitos: e um numero brasileiro sem o codigo do pais. Com "+" o dono ja deu o codigo.
+  if [ "${#d}" -le 11 ] && [[ "$bruto" != *+* ]]; then d="55$d"; fi
+  printf '%s' "$d"
+}
+
+# Chave de comparacao: no Brasil o 9 do celular pode faltar em contas antigas (55 + DDD + 9 + 8 digitos = 55 + DDD + 8 digitos)
+chave_numero() { # $1 = so digitos
+  local d="${1#+}"
+  if [[ "$d" =~ ^55[0-9]{2}9[0-9]{8}$ ]]; then printf '%s' "${d:0:4}${d:5}"; else printf '%s' "$d"; fi
+}
+
+garantir_pasta_wa() {
+  mkdir -p "$WADIR"; chmod 700 "$DIR" "$WADIR"
+}
+
+# Verdadeiro se sessao/creds.json existe e diz registered: true (nunca imprime nada da sessao)
+sessao_pareada() {
+  local f="$WADIR/sessao/creds.json"
+  [ -f "$f" ] || return 1
+  [ "$(js 'return d.registered === true ? "sim" : ""' < "$f")" = "sim" ]
+}
+
+# Preenche o array LISTA com os numeros de permitidos.json (+55...). Arquivo ilegivel e erro, nao lista vazia.
+ler_permitidos() {
+  LISTA=()
+  local f="$WADIR/permitidos.json" ok
+  [ -f "$f" ] || return 0
+  ok="$(js 'return Array.isArray(d.numeros) ? "ok" : ""' < "$f")"
+  [ "$ok" = "ok" ] || die "o arquivo $f existe mas nao e uma lista valida (esperado {\"versao\":1,\"numeros\":[...]}). Corrija ou apague o arquivo e rode 'canal whatsapp permitir' de novo."
+  mapfile -t LISTA < <(js 'return d.numeros.map(String).join("\n")' < "$f")
+  if [ "${#LISTA[@]}" -eq 1 ] && [ -z "${LISTA[0]}" ]; then LISTA=(); fi
+}
+
+gravar_permitidos() { # usa LISTA
+  garantir_pasta_wa
+  if [ "${#LISTA[@]}" -eq 0 ]; then
+    node -e 'process.stdout.write(JSON.stringify({ versao: 1, numeros: [] }, null, 2) + "\n")'
+  else
+    printf '%s\n' "${LISTA[@]}" | node -e '
+      const l = require("fs").readFileSync(0, "utf8").split("\n").filter(Boolean);
+      process.stdout.write(JSON.stringify({ versao: 1, numeros: l }, null, 2) + "\n");'
+  fi | escrever_atomico "$WADIR/permitidos.json"
+}
+
+# Grupos liberados para o envio pela Z-API (grupos-liberados.json). O ID e digitos seguidos de "-group".
+# A regex abaixo e a MESMA de ID_GRUPO em canais/whatsapp/lib/grupos.mjs (reproduzida igual, e nao importada, porque
+# este script nao sabe onde a imagem guarda o modulo). Arquivo ilegivel e erro, nunca lista vazia.
+ID_GRUPO='^[0-9]{10,30}-group$'
+
+# grupos_op <listar|liberar|remover> [id]: imprime a lista nova (JSON) no stdout e o aviso em stderr (codigo 3 = nada mudou; 4 = remover de um ID ausente)
+grupos_op() {
+  GRUPOS_ARQ="$WADIR/grupos-liberados.json" GRUPOS_OP="$1" GRUPOS_ID="${2:-}" GRUPOS_RE="$ID_GRUPO" node -e '
+    const fs = require("fs");
+    const arq = process.env.GRUPOS_ARQ, op = process.env.GRUPOS_OP, id = process.env.GRUPOS_ID;
+    const re = new RegExp(process.env.GRUPOS_RE);
+    const FIM = Symbol("fim");
+    const falhar = (motivo) => {
+      console.error("o arquivo " + arq + " existe mas nao e uma lista valida (" + motivo + "). Corrija ou apague o arquivo e rode \x27canal whatsapp grupo liberar\x27 de novo. Nada foi alterado.");
+      process.exitCode = 1;
+      throw FIM;
+    };
+    // Sem process.exit: ele corta a saida que ainda esta no pipe quando a lista e grande.
+    (() => { try {
+      let o = { versao: 1, grupos: [] };
+      let bruto = null;
+      let fd;
+      try {
+        // Mesmo modo de abertura do envio (lib/grupos.mjs): nunca segue link e nunca trava num FIFO.
+        fd = fs.openSync(arq, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+        if (!fs.fstatSync(fd).isFile()) falhar("nao e um arquivo comum");
+        bruto = fs.readFileSync(fd, "utf8");
+      } catch (e) {
+        if (e === FIM) throw e;
+        if (e.code === "ELOOP") falhar("e um link simbolico, e a CLI nao segue link");
+        if (e.code !== "ENOENT") falhar("nao consegui ler: " + (e.code || "erro de leitura"));
+      } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+      }
+      if (bruto !== null) {
+        try { o = JSON.parse(bruto); } catch (e) { falhar("o JSON esta quebrado"); }
+        if (!o || typeof o !== "object" || Array.isArray(o) || !Array.isArray(o.grupos)) falhar("esperado {\"versao\":1,\"grupos\":[...]}");
+        if (o.versao !== 1) falhar("a versao do arquivo nao e a 1, que este comando conhece");
+        const ruim = o.grupos.findIndex((g) => !g || typeof g.id !== "string" || !re.test(g.id));
+        if (ruim >= 0) falhar("a entrada " + (ruim + 1) + " de \"grupos\" tem o campo \"id\" invalido");
+      }
+      const tem = o.grupos.some((g) => g.id === id);
+      if (op === "liberar") {
+        if (tem) { console.error("O grupo " + id + " ja estava liberado. Nada mudou."); process.exitCode = 3; process.stdout.write(JSON.stringify(o, null, 2) + "\n"); return; }
+        o.grupos.push({ id, liberado_em: new Date().toISOString() });
+      } else if (op === "remover") {
+        if (!tem) { process.exitCode = 4; return; }
+        o.grupos = o.grupos.filter((g) => g.id !== id);
+      }
+      process.stdout.write(JSON.stringify(o, null, 2) + "\n");
+    } catch (e) { if (e !== FIM) throw e; } })();
+  '
+}
+
+# grupos_alterar <liberar|remover> <id>: le, altera e grava a lista com a trava segurada o tempo todo.
+# A trava e um arquivo proprio (whatsapp-grupos.trava), que a troca atomica nunca substitui: duas
+# alteracoes ao mesmo tempo se enfileiram e a segunda enxerga o resultado da primeira. Ela fica em $DIR, ao lado
+# da pasta whatsapp e fora dela, para que "canal whatsapp desligar --apagar" (que apaga a pasta inteira) nao
+# leve a trava junto e possa pegar a mesma trava antes de apagar. Imprime a lista nova.
+# Codigo 3 = nada mudou (o sync da pasta confirma antes); 1 = recusou. Remover um ID ausente tambem faz o sync da pasta antes de dizer que a ausencia esta confirmada.
+TRAVA_GRUPOS="$DIR/whatsapp-grupos.trava"
+grupos_alterar() {
+  command -v flock >/dev/null 2>&1 || die "o comando flock nao existe aqui, e ele protege a lista de grupos contra duas alteracoes ao mesmo tempo. Avise quem mantem a imagem do agente."
+  garantir_pasta_wa
+  # Descritor aberto para a pasta original durante a espera: enquanto ele existir o inode nao e reaproveitado,
+  # entao uma pasta apagada e recriada nunca tem a mesma identidade (dispositivo:inode).
+  local wfd rc=0
+  [ ! -L "$WADIR" ] || die "a pasta $WADIR e um link. Recusei por seguranca."
+  exec {wfd}<"$WADIR" || die "nao consegui abrir a pasta $WADIR."
+  (
+    flock -x 9 || exit 1
+    # O desligar --apagar pode ter apagado a pasta enquanto esta alteracao esperava a trava: nao recrio nada,
+    # e uma pasta recriada nesse meio tempo (outra identidade) tambem nao recebe a alteracao antiga.
+    if [ -L "$WADIR" ] || [ ! -d "$WADIR" ] || [ "$(stat -L -c %d:%i "/proc/self/fd/$wfd" 2>/dev/null)" != "$(stat -c %d:%i "$WADIR" 2>/dev/null)" ]; then
+      erro "a pasta $WADIR foi apagada (ou trocada) enquanto esta alteracao esperava. Nada foi gravado. Rode 'canal whatsapp grupo liberar' de novo se ainda quiser."
+      exit 1
+    fi
+    novo="$(grupos_op "$@")" || {
+      rc=$?
+      if [ "$rc" = 4 ]; then
+        # ID ja ausente: a remocao pode ter sido gravada por uma tentativa anterior cujo sync falhou. So confirma a ausencia se o sync da pasta der certo.
+        if sync "$WADIR"; then
+          erro "o grupo $2 nao esta na lista de liberados (a ausencia esta confirmada no disco), entao nada foi removido. Confira o ID."
+        else
+          erro "o grupo $2 nao esta na lista, mas nao consegui confirmar no disco (o sync da pasta falhou). Repita 'canal whatsapp grupo remover' para confirmar."
+        fi
+        exit 1
+      fi
+      if [ "$rc" = 3 ]; then
+        # ID ja liberado: uma tentativa anterior pode ter gravado a lista e falhado no sync. So vira "ja estava liberado" se o sync da pasta der certo agora.
+        if ! sync "$WADIR"; then
+          erro "o grupo $2 ja esta na lista, mas nao consegui confirmar no disco (o sync da pasta falhou). Repita 'canal whatsapp grupo liberar' para confirmar."
+          exit 1
+        fi
+        printf '%s\n' "$novo"
+      fi
+      exit "$rc"
+    }
+    printf '%s\n' "$novo" | escrever_atomico --duravel "$WADIR/grupos-liberados.json" || exit 1
+    printf '%s\n' "$novo"
+  ) 9>>"$TRAVA_GRUPOS" || rc=$?
+  exec {wfd}<&-
+  return "$rc"
+}
+
+# Texto "+55..., +55..." da lista (ou "nenhum")
+lista_texto() { # usa LISTA
+  local x out=""
+  for x in "${LISTA[@]}"; do out+="${out:+, }$x"; done
+  printf '%s' "${out:-nenhum}"
+}
+
+mostrar_permitidos() { echo "Permitidos: $(lista_texto)"; }
+
+cmd_wa_permitir() {
+  [ -n "${1:-}" ] || die "uso: dgclaw-agente canal whatsapp permitir <numero-do-dono>  (exemplo: +55 11 98765-4321)"
+  local d n k item achou=""
+  d="$(normalizar "$1")"; n="+$d"; k="$(chave_numero "$d")"
+  ler_permitidos
+  for item in "${LISTA[@]}"; do
+    [ "$(chave_numero "$item")" = "$k" ] && achou="$item"
+  done
+  if [ -n "$achou" ]; then
+    echo "O numero $n ja estava na lista (como $achou). Nada mudou."
+  else
+    LISTA+=("$n")
+    gravar_permitidos
+    echo "Numero $n permitido."
+  fi
+  mostrar_permitidos
+}
+
+cmd_wa_remover() {
+  [ -n "${1:-}" ] || die "uso: dgclaw-agente canal whatsapp remover <numero>"
+  local d n k item novos=() tirou=""
+  d="$(normalizar "$1")"; n="+$d"; k="$(chave_numero "$d")"
+  ler_permitidos
+  for item in "${LISTA[@]}"; do
+    if [ "$(chave_numero "$item")" = "$k" ]; then tirou=1; else novos+=("$item"); fi
+  done
+  if [ -z "$tirou" ]; then
+    mostrar_permitidos >&2
+    die "o numero $n nao esta na lista de permitidos, entao nada foi removido. Confira o numero."
+  fi
+  LISTA=("${novos[@]}")
+  gravar_permitidos
+  echo "Numero $n removido."
+  mostrar_permitidos
+}
+
+mostrar_grupos() { # $1 = JSON da lista
+  printf '%s' "$1" | js 'return d.grupos.length ? "Grupos liberados:\n" + d.grupos.map((g) => "  " + g.id + (g.nome ? "  " + g.nome : "")).join("\n") : "Grupos liberados: nenhum"'
+}
+
+cmd_wa_grupo() {
+  local sub="${1:-}" id novo rc=0
+  case "$sub" in
+    listar)
+      novo="$(grupos_op listar)" || exit 1
+      mostrar_grupos "$novo" ;;
+    liberar)
+      id="${2:-}"
+      [ -n "$id" ] || die "uso: dgclaw-agente canal whatsapp grupo liberar <id>  (o ID tem o formato 120363000000000000-group; o agente o acha pelo nome com 'enviar-zapi.mjs grupos')"
+      [[ "$id" =~ $ID_GRUPO ]] || die "ID de grupo invalido: recebi '${id:0:40}'. O ID tem digitos seguidos de -group, por exemplo 120363000000000000-group."
+      [ "$#" -eq 2 ] || die "uso: dgclaw-agente canal whatsapp grupo liberar <id>  (exatamente um ID, sem nome; nada foi alterado)"
+      novo="$(grupos_alterar liberar "$id")" || rc=$?
+      if [ "$rc" = 3 ]; then mostrar_grupos "$novo"; return 0; fi
+      [ "$rc" = 0 ] || exit 1
+      echo "Grupo $id liberado."
+      mostrar_grupos "$novo" ;;
+    remover)
+      id="${2:-}"
+      if [ -z "$id" ] || [ "$#" -ne 2 ]; then die "uso: dgclaw-agente canal whatsapp grupo remover <id>  (exatamente um ID por chamada; nada foi alterado)"; fi
+      [[ "$id" =~ $ID_GRUPO ]] || die "ID de grupo invalido: recebi '${id:0:40}'. O ID tem digitos seguidos de -group, por exemplo 120363000000000000-group."
+      novo="$(grupos_alterar remover "$id")" || exit 1
+      echo "Grupo $id removido."
+      mostrar_grupos "$novo" ;;
+    *) die "uso: dgclaw-agente canal whatsapp grupo (listar | liberar <id> | remover <id>)" ;;
+  esac
+}
+
+# Le estado/motivo do estado.json para mensagens de erro: "estado=X motivo=Y"
+resumo_estado() {
+  local f="$WADIR/estado.json" e m
+  [ -f "$f" ] || { printf 'a ponte nao chegou a registrar nenhum estado'; return 0; }
+  e="$(js 'return d.estado' < "$f")"; m="$(js 'return d.motivo' < "$f")"
+  printf 'estado: %s%s' "${e:-desconhecido}" "${m:+; motivo: $m}"
+}
+
+cmd_wa_parear() {
+  [ -n "${1:-}" ] || die "uso: dgclaw-agente canal whatsapp parear <numero-secundario>  (exemplo: +55 11 98765-4321)"
+  local d pid i max="${DGCLAW_WHATSAPP_ESPERA:-45}"
+  d="$(normalizar "$1")"
+  [[ "$max" =~ ^[0-9]+$ ]] || die "DGCLAW_WHATSAPP_ESPERA deve ser um numero de segundos (recebido: '$max')."
+  achar_ponte
+  [ -f "$PONTE" ] || die "nao encontrei a ponte do WhatsApp em $PONTE. Avise quem mantem a imagem do agente."
+  montar_systemctl
+  if "${SC[@]}" is-active --quiet "$UNIDADE" 2>/dev/null; then
+    die "o WhatsApp ja esta ligado e usando a conexao. Desligue antes de parear: dgclaw-agente canal whatsapp desligar"
+  fi
+  if sessao_pareada; then
+    die "este agente ja esta pareado com um WhatsApp. Para trocar de numero, apague a conexao antiga: dgclaw-agente canal whatsapp desligar --apagar, e rode parear de novo."
+  fi
+  garantir_pasta_wa
+  mkdir -p "$DIR/logs"; chmod 700 "$DIR/logs"
+  rm -f "$WADIR/codigo" "$WADIR/estado.json"
+  : > "$WALOG"; chmod 600 "$WALOG"
+  setsid nohup node "$PONTE" --parear "$d" >> "$WALOG" 2>&1 < /dev/null &
+  pid=$!
+  # Se o processo ja saiu, disown nao tem o que soltar; o laco abaixo detecta a morte da ponte.
+  disown "$pid" 2>/dev/null || true
+  for ((i = 0; i < max * 2; i++)); do
+    if [ -s "$WADIR/codigo" ]; then
+      tr -d '\r\n' < "$WADIR/codigo"; echo
+      return 0
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      sleep 0.2
+      if [ -s "$WADIR/codigo" ]; then tr -d '\r\n' < "$WADIR/codigo"; echo; return 0; fi
+      die "a ponte de pareamento parou antes de gerar o codigo ($(resumo_estado)). Veja o log em $WALOG e tente de novo."
+    fi
+    sleep 0.5
+  done
+  # A ponte pode ter acabado de sair; nesse caso nao ha o que encerrar.
+  kill "$pid" 2>/dev/null || true
+  die "o codigo de pareamento nao apareceu em ${max}s ($(resumo_estado)). Confira a internet do container, veja o log em $WALOG e tente de novo."
+}
+
+cmd_wa_ligar() {
+  sessao_pareada || die "nao posso ligar: este agente ainda nao esta pareado com um WhatsApp. Rode antes 'canal whatsapp parear <numero-secundario>'."
+  ler_permitidos
+  [ "${#LISTA[@]}" -ge 1 ] || die "nao posso ligar: a lista de quem pode falar com o agente esta vazia. Rode 'canal whatsapp permitir <numero-do-dono>'."
+  montar_systemctl
+  garantir_pasta_wa
+  : > "$WADIR/ligado"; chmod 600 "$WADIR/ligado"
+  local saida rc=0
+  saida="$("${SC[@]}" enable --now "$UNIDADE" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$WADIR/ligado"
+    erro "o systemctl falhou (codigo $rc) ao ligar a unidade $UNIDADE: ${saida:-sem mensagem}"
+    die "o WhatsApp NAO foi ligado. Veja o motivo com: journalctl -u $UNIDADE (ou peca a quem mantem a maquina para conferir o sudo e a unidade)."
+  fi
+  echo "WhatsApp ligado."
+  echo "Agora, do seu numero pessoal, mande um 'oi' para o numero secundario (o que foi pareado). A resposta volta pelo mesmo caminho."
+}
+
+cmd_wa_desligar() {
+  local apagar=""
+  case "${1:-}" in
+    "") ;;
+    --apagar) apagar=1 ;;
+    *) die "opcao desconhecida: '${1}'. Use 'canal whatsapp desligar' ou 'canal whatsapp desligar --apagar'." ;;
+  esac
+  if [ -n "$apagar" ] && [ -L "$WADIR" ]; then
+    die "$WADIR e um atalho (link), nao uma pasta de verdade. Por seguranca nao apago nada. Confira quem criou esse atalho."
+  fi
+  if [ -n "$apagar" ] && [ -e "$WADIR" ]; then
+    # Um atalho mais acima ($HOME/.dgclaw, por exemplo) faria o rm -rf apagar OUTRA pasta.
+    local real_wadir esperado
+    real_wadir="$(realpath -- "$WADIR" 2>/dev/null)" || die "nao consegui resolver o caminho real de $WADIR. Por seguranca nao apago nada."
+    esperado="$(realpath -- "$HOME" 2>/dev/null)/.dgclaw/whatsapp"
+    if [ "$real_wadir" != "$esperado" ]; then
+      die "$WADIR aponta para $real_wadir, e nao para $esperado. Alguma pasta do caminho e um atalho. Por seguranca nao apago nada; confira quem criou esse atalho."
+    fi
+  fi
+  montar_systemctl
+  local saida rc=0
+  saida="$("${SC[@]}" disable --now "$UNIDADE" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    erro "aviso: o systemctl falhou (codigo $rc) ao desligar a unidade $UNIDADE: ${saida:-sem mensagem}. Sigo desligando; confira com 'journalctl -u $UNIDADE' se a ponte parou."
+  fi
+  rm -f "$WADIR/ligado"
+  if [ -z "$apagar" ]; then
+    echo "WhatsApp desligado. A conexao e a lista de permitidos continuam guardadas; basta 'canal whatsapp ligar' para voltar."
+    return 0
+  fi
+  if [ -e "$WADIR/sessao/creds.json" ]; then
+    achar_ponte
+    if [ ! -f "$PONTE" ] || ! timeout 30 node "$PONTE" --logout >> "$DIR/logs/whatsapp-logout.log" 2>&1; then
+      erro "aviso: nao consegui desconectar o aparelho no WhatsApp (log em $DIR/logs/whatsapp-logout.log). O aparelho pode continuar em Aparelhos conectados; remova pelo celular."
+    fi
+  fi
+  # WADIR e sempre $HOME/.dgclaw/whatsapp, a pasta que este comando mesmo cria (e nao e link: conferido acima)
+  # Pega a mesma trava das alteracoes da lista de grupos (a trava fica fora de WADIR), para nenhuma alteracao em
+  # andamento recriar a lista depois do rm.
+  # Depois do rm, ainda sob a trava, sync da pasta que continha whatsapp/: sem isso, uma queda da VPS logo depois
+  # poderia trazer a lista de grupos antiga de volta. So confirma a exclusao se o sync deu certo.
+  if command -v flock >/dev/null 2>&1; then
+    ( flock -x 9 || exit 1; rm -rf -- "$WADIR" || exit 1; sync "$(dirname "$WADIR")" ) 9>>"$TRAVA_GRUPOS" || die "nao consegui apagar $WADIR e confirmar no disco (trava, remocao ou sync da pasta falhou). Confira a pasta e repita 'canal whatsapp desligar --apagar'."
+  else
+    rm -rf -- "$WADIR"
+    sync "$(dirname "$WADIR")" || die "apaguei $WADIR, mas nao consegui confirmar no disco (o sync da pasta falhou). Confira a pasta e repita 'canal whatsapp desligar --apagar'."
+  fi
+  echo "WhatsApp desligado e dados apagados (conexao e lista de permitidos). Os arquivos recebidos em ~/uploads/whatsapp ficaram."
+}
+
+cmd_wa_retomar() {
+  # So o dono pede isto, no chat do Super Funcionário, depois de conferir o numero no celular (docs/CANAL-WHATSAPP.md).
+  # Quem libera e o proprio modulo de envio, pela mesma exclusao dos envios: nunca com um envio no ar.
+  local script out
+  achar_ponte
+  script="$(dirname "$PONTE")/enviar-zapi.mjs"
+  [ -f "$script" ] || die "nao achei $script; confira a instalacao do Super Funcionário (dgclaw atualizar)."
+  [ -d "$WADIR/envio" ] || { echo "Nao havia trava de envio ativa."; return 0; }
+  out="$(node "$script" retomar 2>&1)" || die "nao consegui liberar os envios: $out"
+  if printf '%s' "$out" | grep -q '"achou":true'; then echo "Envios liberados. As travas de ritmo continuam valendo."
+  else echo "Nao havia trava de envio ativa."; fi
+}
+
+status_whatsapp() {
+  montar_systemctl
+  local ativo="" l e m desde nb
+  "${SC[@]}" is-active --quiet "$UNIDADE" 2>/dev/null && ativo=1
+  if [ -f "$WADIR/ligado" ] && [ -n "$ativo" ]; then echo "WhatsApp: ligado"
+  elif [ -f "$WADIR/ligado" ]; then echo "WhatsApp: ligado, mas a unidade nao esta rodando (veja journalctl -u $UNIDADE)"
+  elif [ -d "$WADIR" ]; then echo "WhatsApp: desligado"
+  else echo "WhatsApp: desligado (nao configurado)"; fi
+  [ -d "$WADIR" ] || return 0
+  l="$WADIR/estado.json"
+  if [ -f "$l" ]; then
+    e="$(js 'return d.estado' < "$l")"; m="$(js 'return d.motivo' < "$l")"
+    desde="$(js 'return d.desde' < "$l")"; nb="$(js 'return d.numero_bot' < "$l")"
+    echo "  estado: ${e:-desconhecido}${desde:+ (desde $desde)}"
+    [ -z "$m" ] || echo "  motivo: $m"
+    [ -z "$nb" ] || echo "  numero do agente: $nb"
+  else
+    echo "  estado: sem registro da ponte ainda"
+  fi
+  local pf pm lk
+  for pf in "$WADIR/envio/PARADO" "$WADIR/zapi/PARADO" "$WADIR/envio/PENDENTE" "$WADIR/zapi/PENDENTE"; do
+    [ -f "$pf" ] || continue
+    case "$pf" in
+      */PENDENTE)
+        # Com a trava de exclusao segura por um processo vivo, e um envio normal no ar, nao problema.
+        lk="$(dirname "$pf")/envio.lock"
+        if [ -f "$lk" ] && kill -0 "$(cat "$lk" 2>/dev/null)" 2>/dev/null; then continue; fi
+        pm="um envio anterior ficou sem resultado conhecido";; *) pm="$(js 'return d.motivo' < "$pf")";; esac
+    echo "  ENVIOS TRAVADOS: ${pm:-sem motivo registrado}. O dono libera com: dgclaw-agente canal whatsapp retomar"
+  done
+  ler_permitidos
+  echo "  permitidos: $(lista_texto)"
+}
+
+cmd_status() {
+  local l=""
+  if [ -f "$CANAIS" ]; then l="$(js 'return d.telegram&&d.telegram.ligado' < "$CANAIS")"; fi
+  if [ "$l" = "true" ]; then echo "Telegram: ligado"
+  elif ler_salvo >/dev/null 2>&1; then echo "Telegram: desligado (bot configurado)"
+  else echo "Telegram: desligado (nao configurado)"; fi
+  status_whatsapp
+}
+
+[ "${1:-}" = "canal" ] || die "uso: dgclaw-agente canal telegram (token|conferir|parear|ligar|desligar) | canal whatsapp (parear|permitir|remover|grupo|ligar|desligar|retomar) | canal status"
+shift
+case "${1:-}" in
+  status) cmd_status ;;
+  telegram)
+    shift
+    case "${1:-}" in
+      token) cmd_token ;;
+      conferir) cmd_conferir ;;
+      parear) shift; cmd_parear "$@" ;;
+      ligar) cmd_ligar ;;
+      desligar) shift; cmd_desligar "$@" ;;
+      *) die "subcomando do Telegram desconhecido: '${1:-}'. Use token, conferir, parear, ligar ou desligar." ;;
+    esac ;;
+  whatsapp)
+    shift
+    case "${1:-}" in
+      parear) shift; cmd_wa_parear "$@" ;;
+      permitir) shift; cmd_wa_permitir "$@" ;;
+      remover) shift; cmd_wa_remover "$@" ;;
+      grupo) shift; cmd_wa_grupo "$@" ;;
+      ligar) cmd_wa_ligar ;;
+      desligar) shift; cmd_wa_desligar "$@" ;;
+      retomar) cmd_wa_retomar ;;
+      *) die "subcomando do WhatsApp desconhecido: '${1:-}'. Use parear, permitir, remover, grupo, ligar, desligar ou retomar." ;;
+    esac ;;
+  *) die "canal desconhecido: '${1:-}'. Use 'telegram', 'whatsapp' ou 'status'." ;;
+esac

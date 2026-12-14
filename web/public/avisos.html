@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="pt-BR" data-tema="{{MARCA_TEMA}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Quadro de avisos - {{MARCA_NOME}}</title>
+<meta name="marca-nome" content="{{MARCA_NOME}}">
+<meta name="marca-logo-tem-nome" content="{{MARCA_LOGO_TEM_NOME}}">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="{{MARCA_COR_TEMA}}">
+<link rel="apple-touch-icon" href="/marca/icone-app">
+<link rel="icon" href="/marca/favicon">
+<link rel="stylesheet" href="/ds/tokens.css">
+<link rel="stylesheet" href="/ds/componentes.css">
+<script src="/ds/contraste.js"></script>
+<link rel="stylesheet" href="/ds/carregando.css">
+<link rel="stylesheet" href="/marca.css">
+<link rel="stylesheet" href="/avisos.css">
+<link rel="stylesheet" href="/casca.css">
+<link rel="stylesheet" href="/menu-lado.css">
+<style>
+  body{margin:0;background:#f4f8f4;font:15.5px/1.46 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;color:#0f1c14}
+  /* o título e o Tutorial desta tela agora ficam no cabeçalho da casca */
+  body .av-cab{display:none}
+</style>
+<link rel="stylesheet" href="/sem-zoom.css">
+<script src="/ds/marca.js"></script>
+<script src="/ds/icone.js"></script>
+<script src="/ds/carregando.js"></script>
+<script src="/sem-zoom.js"></script>
+<script src="/trava.js"></script>
+</head>
+<body>
+<div id="avisosRaiz"></div>
+<script src="/tour.js"></script>
+<script src="/menu-lado.js"></script>
+<script src="/casca.js"></script>
+<script src="/avisos.js"></script>
+<script>
+DGCasca.monta({ pagina: 'avisos', titulo: 'Quadro de avisos', aoTutorial: function () {
+  var b = document.querySelector('[data-av-tutorial="pagina"]');
+  if (b) b.click();
+} });
+</script>
+</body>
+</html>

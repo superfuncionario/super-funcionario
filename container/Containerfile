@@ -1,0 +1,303 @@
+# Imagem do agente do Super Funcionário v1: uma "VPS pequena" (systemd, cron, sudo) com as
+# ferramentas que os agentes de verdade usam, o runner e o plugin já dentro.
+#
+# Contexto de build = raiz do repositório:
+#   podman build --ignorefile container/ignore \
+#     -t localhost/dgclaw-agente:<versao> -t localhost/dgclaw-agente:latest \
+#     -f container/Containerfile .
+# Perfil pesado (Chromium + a Tela; Google Chrome em amd64, Chromium do Playwright nas outras
+# arquiteturas): acrescente --build-arg COM_NAVEGADOR=1.
+# Detalhes, tamanhos e montagens em container/README.md.
+
+# ---------------------------------------------------------------------------
+# Estágio 1: compila o runner. O node-pty é nativo e precisa de python3, make
+# e g++; eles ficam AQUI e não chegam à imagem final.
+# ---------------------------------------------------------------------------
+FROM docker.io/library/ubuntu:24.04 AS runner-build
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG NODE_MAJOR=22
+
+# Node 22 pela NodeSource, com a chave conferida (nada de "curl | bash").
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl gnupg python3 make g++ \
+    && curl --proto '=https' --tlsv1.2 -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+       | gpg --dearmor -o /usr/share/keyrings/nodesource.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" \
+       > /etc/apt/sources.list.d/nodesource.list \
+    && apt-get update && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build/runner
+COPY runner/ ./
+# prune deixa só as dependências de produção, mas mantém o node-pty já compilado.
+RUN npm ci && npm run build && npm prune --omit=dev && npm cache clean --force
+
+# ---------------------------------------------------------------------------
+# Estágio 2 (base): tudo da máquina, sem o código do Super Funcionário. Dá para construir
+# só até aqui com --target base (útil para validar a imagem sem o runner).
+# ---------------------------------------------------------------------------
+FROM docker.io/library/ubuntu:24.04 AS base
+
+ARG DGCLAW_VERSAO=dev
+ARG COM_NAVEGADOR=1
+ARG NODE_MAJOR=22
+# Versões fixadas: a imagem tem que sair igual hoje e daqui a seis meses.
+ARG CLAUDE_CODE_VERSAO=2.1.296
+ARG CODEX_VERSAO=0.167.1
+ARG BUN_VERSAO=1.4.5
+# O npm que vem com o Node 22 (10.9) traz o cross-spawn 7.0.6, com a CVE-2026-137199. O 11 não usa esse pacote.
+ARG NPM_VERSAO=11.21.3
+
+LABEL org.opencontainers.image.title="Super Funcionário agente" \
+      org.opencontainers.image.version="${DGCLAW_VERSAO}" \
+      org.opencontainers.image.source="https://github.com/superfuncionario/super-funcionario"
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV TZ=America/Sao_Paulo
+
+# systemd + as ferramentas de uma máquina de trabalho. Lista decidida pela pesquisa
+# de uso dos agentes (ffmpeg para áudio e vídeo, poppler para PDF, fontes para
+# imagem sem quadradinho, gawk/bc/xz para os scripts dos alunos). Nenhum compilador.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      systemd systemd-sysv dbus dbus-user-session \
+      cron sudo tzdata locales \
+      ca-certificates gnupg curl wget git ripgrep jq unzip zip xz-utils \
+      python3 python3-pip python3-venv sqlite3 \
+      less nano vim-tiny procps psmisc iproute2 iputils-ping dnsutils \
+      openssh-client rsync file tini \
+      ffmpeg poppler-utils fontconfig fonts-liberation fonts-noto-color-emoji \
+      gawk bc \
+    && rm -rf /var/lib/apt/lists/*
+
+# Unidades que só fazem sentido em máquina com hardware. Deixadas de pé, enchem o log
+# de erro e fazem o is-system-running responder "degraded" para sempre, o que
+# estraga o sinal que o vigia do agente lê.
+RUN systemctl mask \
+      systemd-udevd.service systemd-udevd-kernel.socket systemd-udevd-control.socket \
+      systemd-modules-load.service sys-kernel-config.mount sys-kernel-debug.mount \
+      sys-kernel-tracing.mount systemd-journald-audit.socket \
+      getty.target console-getty.service \
+    && rm -f /lib/systemd/system/multi-user.target.wants/systemd-logind.service
+
+# Fuso e idioma: pt_BR e en_US (alguns scripts pedem en_US).
+RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
+    && sed -i 's/^# *pt_BR.UTF-8/pt_BR.UTF-8/; s/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen \
+    && locale-gen
+
+# Node 22 (NodeSource) e GitHub CLI: repositórios oficiais, cada um com a sua chave
+# baixada por HTTPS e conferida pelo apt (signed-by). Nada de "curl | bash".
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+      | gpg --dearmor -o /usr/share/keyrings/nodesource.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" \
+      > /etc/apt/sources.list.d/nodesource.list \
+    && curl --proto '=https' --tlsv1.2 -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+      -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
+    && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+      > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update && apt-get install -y --no-install-recommends nodejs gh \
+    && rm -rf /var/lib/apt/lists/*
+
+# Claude Code e Codex CLI globais. A credencial não vem junto: cada agente faz o
+# próprio login e ela fica na casa dele. O Bun entra porque o plugin oficial do
+# Telegram roda nele; fica em /usr/bin, portanto no PATH do agente e das unidades.
+# O plugin em si NÃO vai na imagem: a casa /home/agente é montada do host e esconderia
+# a instalação, então quem a faz é o "dgclaw agente criar".
+RUN npm install -g "npm@${NPM_VERSAO}" \
+    && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSAO}" "@openai/codex@${CODEX_VERSAO}" "bun@${BUN_VERSAO}" \
+    && npm cache clean --force
+
+# Configuração ADMINISTRADA do Claude Code (restrições do dono, docs/RESTRICOES-DO-AGENTE.md). O arquivo
+# de verdade fica na pasta do runner (root, somente leitura aqui dentro) e é gerado por `dgclaw agente
+# restricoes`/`reparar`/`recriar`; sem restrição ele contém `{}`. Como é política administrada, o
+# disableAllHooks do agente não desliga o gancho nem remove o permissions.deny dele. Antes disto a
+# imagem não trazia managed-settings.json, então o conteúdo padrão é vazio.
+RUN mkdir -p /etc/claude-code \
+    && ln -s /etc/dgclaw-runner/managed-settings.json /etc/claude-code/managed-settings.json
+# Marca que esta imagem carrega a configuração administrada. `dgclaw agente iniciar`/`reiniciar` conferem o marcador
+# ANTES de ligar um agente com restrição: imagem sem ele não liga (precisa de `dgclaw agente recriar`).
+LABEL dgclaw.configuracao-administrada="1"
+
+# venv Python padrão. Existe para contornar o bloqueio PEP 668 do Ubuntu sem
+# --break-system-packages: o agente instala o que precisar com "pip install" normal.
+# playwright entra só como pacote; o navegador é do perfil COM_NAVEGADOR=1.
+# yt-dlp vem do pip porque é o jeito que recebe atualização (o do apt envelhece). Ele e o yt-dlp-ejs vão num passo próprio,
+# com versão e hash fixos (--require-hashes, sem dependências, só wheel), porque o yt-dlp roda com a sessão do agente. O yt-dlp-ejs resolve o desafio de JavaScript do YouTube (rodando no node da imagem); sem ele o download
+# falha mesmo com cookies. O link em /usr/local/bin deixa o comando achável por serviço que não herda o
+# PATH da imagem (unidade systemd do runner).
+RUN python3 -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir \
+      'Pillow==13.0.0' 'requests==2.34.2' 'numpy==2.5.4' 'pyyaml==6.0.3' \
+      'openpyxl==3.1.5' 'pymupdf==1.28.2' 'playwright==1.63.0' \
+    && printf '%s\n' \
+      'yt-dlp==2026.11.23 --hash=sha256:e9188e0c559905f7ee05acc1ba0b6fb3f310e7565bf6dea5f62b5300e0775e35' \
+      'yt-dlp-ejs==0.8.0 --hash=sha256:79300e5fca7f937a1eeede11f0456862c1b41107ce1d726871e0207424f4bdb4' \
+      > /tmp/req-ytdlp.txt \
+    && /opt/venv/bin/pip install --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r /tmp/req-ytdlp.txt \
+    && rm -f /tmp/req-ytdlp.txt \
+    && ln -s /opt/venv/bin/yt-dlp /usr/local/bin/yt-dlp
+# Configuração do sistema do yt-dlp (root:root 0644): só diz qual runtime de JavaScript usar. Cookies não entram
+# aqui; o agente os pede na própria chamada, e só para o YouTube.
+RUN printf '%s\n' '--js-runtimes node' > /etc/yt-dlp.conf \
+    && chown root:root /etc/yt-dlp.conf && chmod 0644 /etc/yt-dlp.conf
+ENV PATH=/opt/venv/bin:$PATH
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+
+# Perfil com navegador (padrão desde 17/10/2026, as skills de vídeo e slide precisam; o
+# instalador constrói com COM_NAVEGADOR=1). Duas coisas:
+#  1. Chromium do Playwright com as bibliotecas do sistema (automação headless).
+#  2. A Tela do agente (docs/TELA-DO-AGENTE.md): Xvfb + fluxbox + x11vnc + noVNC/websockify
+#     e um navegador COM janela, NÃO headless (site com anti-robô recusa headless).
+#     Em amd64 o navegador da Tela é o Google Chrome estável, do repositório APT oficial do
+#     Google (chave baixada por HTTPS e conferida pelo apt, signed-by); o chromium do Ubuntu
+#     24.04 é snap e snap não roda em container. O pacote do Google só existe para amd64: em
+#     outra arquitetura (arm64) a imagem NÃO aborta, e o lançador dgclaw-tela-navegador usa o
+#     Chromium do Playwright, que existe para arm64, rodando com janela no mesmo display.
+# Acrescenta de 500 a 600 MB (Chromium) mais uns 400 MB (Chrome e a Tela). O diretório do
+# Playwright fica legível para o usuário agente.
+RUN if [ "$COM_NAVEGADOR" = "1" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends \
+           xvfb x11vnc fluxbox novnc websockify x11-utils x11-xkb-utils fonts-liberation fonts-noto-color-emoji \
+      && python -m playwright install --with-deps chromium \
+      && chmod -R a+rX /opt/playwright \
+      && if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
+           curl --proto '=https' --tlsv1.2 -fsSL https://dl.google.com/linux/linux_signing_key.pub \
+             | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \
+           && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" \
+             > /etc/apt/sources.list.d/google-chrome.list \
+           && apt-get update && apt-get install -y --no-install-recommends google-chrome-stable; \
+         else \
+           echo "AVISO: o Google Chrome estavel so tem pacote para amd64 (esta imagem e $(dpkg --print-architecture)); a Tela vai usar o Chromium do Playwright" >&2; \
+         fi \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+# O agente não é root, mas TEM sudo: é a diferença entre "caixa" e "VPS". Ele instala o
+# que precisar dentro da própria máquina, e isso não vaza porque esse root, visto do
+# host, é um uid alto que não existe em lugar nenhum (mapa de uid do podman).
+RUN useradd -m -u 1001 -s /bin/bash agente \
+    && echo 'agente ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/agente \
+    && chmod 440 /etc/sudoers.d/agente \
+    && usermod -aG crontab,systemd-journal agente
+# O grupo systemd-journal deixa o painel, que roda como agente, ler o histórico das rotinas
+# (aba Operações). Não amplia o acesso: o diário lido é só o deste contêiner (nenhum diário
+# do host é montado) e o agente já tem sudo aqui dentro.
+
+# Cron ligado desde o boot; senão o agente cria a tarefa e ela nunca roda.
+RUN systemctl enable cron.service
+
+# O que o agente vê ao entrar, e o que os timers dele herdam.
+RUN printf '%s\n' \
+      'export HOME=/home/agente' \
+      'export CLAUDE_CONFIG_DIR=/home/agente/.claude' \
+      'export CODEX_HOME=/home/agente/.codex' \
+      'export TZ=America/Sao_Paulo' \
+      'export PLAYWRIGHT_BROWSERS_PATH=/opt/playwright' \
+      'export DGCLAW_RUNNER_URL=http://127.0.0.1:4300' \
+      'export RUNNER_TOKEN_FILE=/run/dgclaw/segredos/runner.token' \
+      'export PATH=/opt/venv/bin:/home/agente/.local/bin:$PATH' \
+      > /etc/profile.d/agente.sh
+ENV HOME=/home/agente
+ENV CLAUDE_CONFIG_DIR=/home/agente/.claude
+ENV CODEX_HOME=/home/agente/.codex
+ENV LANG=pt_BR.UTF-8
+
+# Conferência de build: se uma ferramenta prometida não ficou no PATH, a imagem não sai.
+RUN for c in node npm claude codex bun gh yt-dlp ffmpeg pdftotext jq rg sqlite3 python; do \
+      command -v "$c" >/dev/null || { echo "ERRO: '$c' não está no PATH da imagem" >&2; exit 1; }; \
+    done \
+    && node --version && bun --version && claude --version && codex --version && gh --version | head -1
+
+# Mesma conferência para o perfil com navegador: sem a Tela completa e sem um navegador que o
+# lançador consiga abrir, a imagem não sai. Em amd64 o navegador é o Google Chrome; nas outras
+# arquiteturas é o Chromium do Playwright.
+RUN if [ "$COM_NAVEGADOR" = "1" ]; then \
+      for c in x11vnc websockify Xvfb; do \
+        command -v "$c" >/dev/null || { echo "ERRO: '$c' não está no PATH da imagem com navegador" >&2; exit 1; }; \
+      done \
+      && if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
+           command -v google-chrome-stable >/dev/null || { echo "ERRO: 'google-chrome-stable' não está no PATH da imagem com navegador" >&2; exit 1; }; \
+         else \
+           ls /opt/playwright/chromium-*/chrome-linux*/chrome >/dev/null 2>&1 \
+             || { echo "ERRO: o Chromium do Playwright não foi instalado em /opt/playwright; sem ele a Tela não tem navegador nesta arquitetura" >&2; exit 1; }; \
+         fi \
+      && echo 'export DISPLAY=:1' >> /etc/profile.d/agente.sh; \
+    fi
+
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
+
+# ---------------------------------------------------------------------------
+# Estágio 3 (final): o código do Super Funcionário por cima da máquina.
+# ---------------------------------------------------------------------------
+FROM base AS final
+
+# As duas unidades do contrato. No build não há systemd rodando: "systemctl enable"
+# só cria os links, e é isso que queremos. O ConditionPathExists de cada uma segura
+# a subida até o "dgclaw agente criar" entregar runner.json e painel.env.
+COPY container/units/dgclaw-runner.service container/units/dgclaw-painel.service /etc/systemd/system/
+# Ponto de montagem (somente leitura, vindo do host) do runner.json do agente.
+RUN mkdir -p /etc/dgclaw-runner && chmod 755 /etc/dgclaw-runner
+RUN systemctl enable dgclaw-runner.service dgclaw-painel.service
+# A Tela do agente. As cinco unidades são copiadas SEMPRE (são arquivos de texto pequenos e
+# deixam a imagem igual nos dois perfis), mas só são habilitadas no perfil com navegador:
+# sem o Chrome e o x11vnc elas falhariam em loop. O ARG precisa ser declarado de novo
+# porque cada estágio começa sem os ARG do anterior, e com o MESMO padrão do topo (1):
+# com outro padrão a imagem viria com o Chrome e sem as unidades ligadas.
+ARG COM_NAVEGADOR=1
+COPY container/units/dgclaw-tela.service container/units/dgclaw-tela-vnc.service \
+     container/units/dgclaw-tela-web.service container/units/dgclaw-tela-chrome.service \
+     container/units/dgclaw-tela-senha.path container/units/dgclaw-tela-senha.service \
+     /etc/systemd/system/
+RUN if [ "$COM_NAVEGADOR" = "1" ]; then \
+      systemctl enable dgclaw-tela.service dgclaw-tela-vnc.service dgclaw-tela-web.service \
+        dgclaw-tela-chrome.service dgclaw-tela-senha.path; \
+    fi
+# A ponte do WhatsApp vem na imagem, mas FICA DE FORA do "systemctl enable" de propósito:
+# só sobe quando o dono liga o canal ("dgclaw-agente canal whatsapp ligar"), que cria o
+# arquivo "ligado" (o ConditionPathExists da unidade) e habilita a unidade.
+COPY container/units/dgclaw-whatsapp.service /etc/systemd/system/
+
+# O plugin inteiro (o que container/ignore deixar passar). O runner vem do estágio de
+# build, então o código-fonte que veio junto sai antes de ele entrar.
+COPY . /opt/dgclaw/app
+RUN rm -rf /opt/dgclaw/app/runner /opt/dgclaw/app/container
+COPY --from=runner-build /build/runner/dist /opt/dgclaw/app/runner/dist
+COPY --from=runner-build /build/runner/node_modules /opt/dgclaw/app/runner/node_modules
+COPY --from=runner-build /build/runner/package.json /opt/dgclaw/app/runner/package.json
+
+# CLIs que rodam DENTRO do container (o bin/dgclaw do host não entra no PATH). O link nasce
+# mesmo que o arquivo ainda não exista; fica pendente até o plugin trazer o arquivo.
+# dgclaw-monitor: o vigia sem modelo dos cards (docs/MODO-MONITOR.md); o timer dele nasce no install-timers.sh.
+# dgclaw-card: o agente abre um card em outro provedor (a skill cai no caminho completo se
+# o link faltar). dgclaw-api: o agente chama a API do Web pela caixa de arquivos (docs/CAIXA-DO-AGENTE.md).
+# dgclaw-integracao: os programas anotam o resultado de cada integracao (panel/docs/INTEGRACOES.md).
+# dgclaw-abrir-zip: extrai zip recebido como anexo numa pasta nova, com as travas contra zip slip e zip bomba.
+RUN ln -s /opt/dgclaw/app/bin/dgclaw-agente /usr/local/bin/dgclaw-agente \
+ && ln -s /opt/dgclaw/app/bin/dgclaw-card /usr/local/bin/dgclaw-card \
+ && ln -s /opt/dgclaw/app/bin/dgclaw-monitor /usr/local/bin/dgclaw-monitor \
+ && ln -s /opt/dgclaw/app/bin/dgclaw-abrir-zip /usr/local/bin/dgclaw-abrir-zip \
+ && ln -s /opt/dgclaw/app/bin/dgclaw-api /usr/local/bin/dgclaw-api \
+ && ln -s /opt/dgclaw/app/bin/dgclaw-integracao /usr/local/bin/dgclaw-integracao
+# dgclaw-mesa: o agente cria e atualiza as tarefas da Mesa (fala com o Web pela caixa, dgclaw-api).
+RUN ln -s /opt/dgclaw/app/bin/dgclaw-integrado /usr/local/bin/dgclaw-integrado
+RUN ln -s /opt/dgclaw/app/bin/dgclaw-mesa /usr/local/bin/dgclaw-mesa
+# dgclaw-tela-navegador: o lançador do navegador da Tela (Google Chrome se existir, senão o Chromium
+# do Playwright). É o que o dgclaw-tela-chrome.service executa.
+RUN ln -s /opt/dgclaw/app/bin/dgclaw-tela-navegador /usr/local/bin/dgclaw-tela-navegador
+# dgclaw-pesado: roda render, ffmpeg e scripts de numpy num cgroup próprio, com teto de memória e de tempo.
+RUN ln -s /opt/dgclaw/app/bin/dgclaw-pesado /usr/local/bin/dgclaw-pesado
+# Linger do usuário agente: marca o user@1001.service (com memória, cpu e pids delegados) para existir sem login.
+# Como o systemd-logind sai do boot (mais acima), quem o sobe é a dependência Wants= do dgclaw-runner.service;
+# o dgclaw-pesado usa esse gerente para pôr o comando num cgroup próprio.
+RUN mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/agente
+
+# O painel é JavaScript puro (express e afins), sem parte nativa: instala aqui, sem compilador.
+RUN cd /opt/dgclaw/app/panel && npm install --omit=dev --no-audit --no-fund && npm cache clean --force
+
+# A ponte do WhatsApp (Baileys + pino): versões exatas e "integrity" no package-lock.json.
+# --ignore-scripts impede que qualquer script de instalação de dependência rode no build.
+# Não precisa de git nem de GitHub: o libsignal vem do registro npm ("overrides" no package.json).
+RUN cd /opt/dgclaw/app/canais/whatsapp && npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
