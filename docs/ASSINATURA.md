@@ -46,7 +46,7 @@ projeto.
 ## Primeira adoção (quem ainda não tem a chave)
 
 A v1.2.0 é a primeira versão assinada com a chave SSH Ed25519 oficial do Super Funcionário.
-A impressão digital dessa chave é `SHA256:P/OPSGe6eR7cbh6tn5BGzP6hyGcUGErdh4wuPKxhaTw`.
+A impressão digital dessa chave é `SHA256:RXZEVfA2se0t/bvX5yuHIQtaCAUf1qz1K/DUqgtAMEA`.
 
 O instalador da v1.2.0 guarda a chave da distribuição em `/etc/dgclaw/assinatura/allowed_signers` antes de ativar os serviços. A primeira atualização já confere as tags com essa chave. Reinstalações preservam a chave estabelecida. O instalador mostra a impressão digital na primeira gravação.
 
