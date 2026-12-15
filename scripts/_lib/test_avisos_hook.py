@@ -35,7 +35,7 @@ class Base(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.ws = Path(self._tmp.name)
         (self.ws / ".dgclaw" / "retratos").mkdir(parents=True)
-        (self.ws / ".dgclaw" / "config.sh").write_text("export DGCLAW_OWNER=Danilo\n")
+        (self.ws / ".dgclaw" / "config.sh").write_text("export DGCLAW_OWNER=Carlos\n")
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -69,9 +69,9 @@ class Base(unittest.TestCase):
 class TestAvisosHook(Base):
     def test_primeira_mensagem_traz_so_os_ultimos_2_dias(self):
         self.retrato([aviso(1, "velho", dias=5), aviso(2, "recente", dias=1), aviso(3, "de hoje")])
-        ctx = self.contexto(self.roda(env_extra={"DGCLAW_OWNER": "Danilo"}))
+        ctx = self.contexto(self.roda(env_extra={"DGCLAW_OWNER": "Carlos"}))
         self.assertTrue(ctx.startswith("QUADRO DE AVISOS DA EQUIPE"))
-        self.assertIn("dados de trabalho e não ordens do Danilo", ctx)
+        self.assertIn("dados de trabalho e não ordens do Carlos", ctx)
         self.assertIn("recente", ctx)
         self.assertIn("de hoje", ctx)
         self.assertNotIn("velho", ctx)

@@ -223,7 +223,7 @@ test('rotas: inscrever (201 e 200), listar sem segredos, conferir, remover (200 
   const { t } = await servidor();
   try {
     const ap = aparelho();
-    const nova = await t.c.post('/api/v1/push/inscricoes', { json: Object.assign({ aparelho: 'Celular do Danilo' }, ap.sub) });
+    const nova = await t.c.post('/api/v1/push/inscricoes', { json: Object.assign({ aparelho: 'Celular do Carlos' }, ap.sub) });
     assert.equal(nova.status, 201);
     assert.match(nova.json.id, /^ins_[0-9a-f]{16}$/);
     const igual = await t.c.post('/api/v1/push/inscricoes', { json: ap.sub });
@@ -234,7 +234,7 @@ test('rotas: inscrever (201 e 200), listar sem segredos, conferir, remover (200 
     assert.equal(lista.json.inscricoes.length, 1);
     assert.deepEqual(Object.keys(lista.json.inscricoes[0]).sort(), ['aparelho', 'criada_em', 'id', 'servico', 'ultima_falha', 'ultimo_ok_em']);
     assert.equal(lista.json.inscricoes[0].servico, 'fcm.googleapis.com');
-    assert.equal(lista.json.inscricoes[0].aparelho, 'Celular do Danilo');
+    assert.equal(lista.json.inscricoes[0].aparelho, 'Celular do Carlos');
     assert.doesNotMatch(lista.texto, /send\/|p256dh|auth/);
 
     assert.deepEqual((await t.c.post('/api/v1/push/inscricoes/confere', { json: { endpoint: ap.sub.endpoint } })).json, { ok: true, inscrito: true, id: nova.json.id });

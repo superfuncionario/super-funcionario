@@ -246,7 +246,7 @@ test('compactação: uma tentativa que nunca terminou (prazo) é fechada como in
 });
 
 test('compactação: "/compact" cru seguido de fala do dono = início + interrompida, sem "Voltei"', async () => {
-  const dono = linhaUserEm(cts(30), '<dgchat from="Danilo" chat="c_ana" msg="m9" ts="1">oi, voltou?</dgchat>');
+  const dono = linhaUserEm(cts(30), '<dgchat from="Carlos" chat="c_ana" msg="m9" ts="1">oi, voltou?</dgchat>');
   const t = await threadDe([compactInicio(0), dono]);
   assert.deepEqual(resumoMsgs(t), [AVISOS[0], INTERROMPIDA, ['dono', 'oi, voltou?']]);
   assert.ok(t.msgs[1].ep < t.msgs[2].ep);

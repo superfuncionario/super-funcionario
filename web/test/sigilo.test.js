@@ -13,7 +13,7 @@ const CHAVE_OPENAI = 'valor-falso-openai-123456789';
 
 /**
  * Servidor de modelo falso, no formato da Anthropic (/v1/messages) ou da OpenAI (/v1/chat/completions).
- * Regras: "Maria Souza" aponta "Maria Souza" e "Maria"; "Danilo" aponta "Danilo" (deve ser filtrado
+ * Regras: "Maria Souza" aponta "Maria Souza" e "Maria"; "Carlos" aponta "Carlos" (deve ser filtrado
  * como liberado); "Inventado" aponta um trecho que não existe no texto; "EXPLODE" derruba a chamada
  * com HTTP 500; "CHAVEECO" responde 401 com a chave no corpo, como a OpenAI faz.
  */
@@ -35,7 +35,7 @@ async function modeloFalso(formato) {
       const r = itens.map((x) => {
         const s = [];
         if (x.t.includes('Maria Souza')) s.push('Maria Souza', 'Maria');
-        if (x.t.includes('Danilo')) s.push('Danilo');
+        if (x.t.includes('Carlos')) s.push('Carlos');
         if (x.t.includes('Inventado')) s.push('Fulano Que Não Existe');
         return { i: x.i, s };
       });
@@ -76,9 +76,9 @@ test('sem chave: só filtro automático, trechos vazios e aviso com o caminho pa
 
 test('Claude Haiku: trechos certos, liberados filtrados, invenção descartada e cache na segunda chamada', async () => {
   const m = await modeloFalso('anthropic');
-  const t = await web({ ANTHROPIC_API_KEY: CHAVE_CLAUDE, ANTHROPIC_BASE_URL: m.url, DGCLAW_SIGILO_LIBERADOS: 'Danilo, Beta', OPENAI_API_KEY: CHAVE_OPENAI });
+  const t = await web({ ANTHROPIC_API_KEY: CHAVE_CLAUDE, ANTHROPIC_BASE_URL: m.url, DGCLAW_SIGILO_LIBERADOS: 'Carlos, Beta', OPENAI_API_KEY: CHAVE_OPENAI });
   try {
-    const textos = ['Maria Souza ligou', 'Danilo e Ana conversaram', 'Inventado aqui', 'nada sensível', 'Maria Souza ligou'];
+    const textos = ['Maria Souza ligou', 'Carlos e Ana conversaram', 'Inventado aqui', 'nada sensível', 'Maria Souza ligou'];
     const r = await t.c.post('/api/v1/sigilo', { json: { textos } });
     assert.equal(r.status, 200);
     assert.deepEqual(r.json.trechos, [['Maria Souza', 'Maria'], [], [], [], ['Maria Souza', 'Maria']]);
@@ -106,9 +106,9 @@ test('Claude Haiku: trechos certos, liberados filtrados, invenção descartada e
 test('nome do agente, o campo dono do registro e as plataformas nunca são escondidos', async () => {
   const t = await web({});
   try {
-    const s = criarSigilo({ env: { DGCLAW_SIGILO_LIBERADOS: 'Danilo' }, registro: t.web.registro, dataDir: t.dados, log: () => {} });
+    const s = criarSigilo({ env: { DGCLAW_SIGILO_LIBERADOS: 'Carlos' }, registro: t.web.registro, dataDir: t.dados, log: () => {} });
     const lib = s.liberados();
-    for (const n of ['ana', 'beto', 'danilo', 'claude', 'super funcionário', 'whatsapp', 'github', 'telegram']) assert.ok(lib.has(n), n);
+    for (const n of ['ana', 'beto', 'carlos', 'claude', 'super funcionário', 'whatsapp', 'github', 'telegram']) assert.ok(lib.has(n), n);
   } finally { await t.fechar(); }
 });
 

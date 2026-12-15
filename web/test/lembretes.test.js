@@ -44,7 +44,7 @@ async function montar(o) {
   const srv = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://local');
     const q = req.headers['x-quem'] || 'dono';
-    const sessao = q === 'dono' ? { usuario: 'danilo' } : { usuario: 'agente:' + q, via: 'caixa', agente: q };
+    const sessao = q === 'dono' ? { usuario: 'carlos' } : { usuario: 'agente:' + q, via: 'caixa', agente: q };
     lem.rotas(req, res, url, sessao).then((tratou) => {
       if (!tratou) { res.writeHead(404); res.end('{}'); }
     }).catch((e) => { res.writeHead(500); res.end(JSON.stringify({ erro: e.stack })); });
@@ -85,7 +85,7 @@ test('daqui_min: o Web calcula a regra, no fuso dele, e devolve os padrões efet
     assert.equal(l.teto_envios, 12);
     assert.equal(l.pelo_agente, true);
     assert.equal(l.titulo, '⏰ Hora do lembrete');
-    assert.equal(l.criado_por, 'dono:danilo');
+    assert.equal(l.criado_por, 'dono:carlos');
     assert.deepEqual(l.ultimas_ocorrencias, []);
   } finally { await s.fim(); }
 });
@@ -277,7 +277,7 @@ test('feito para tudo daquela ocorrência e as outras seguem; feito de novo é j
     assert.equal(r.status, 200);
     assert.equal(r.json.ja_estava, false);
     assert.equal(r.json.ocorrencia.estado, 'feito');
-    assert.equal(r.json.ocorrencia.feito_por, 'dono:danilo');
+    assert.equal(r.json.ocorrencia.feito_por, 'dono:carlos');
     assert.equal(r.json.ocorrencia.feito_origem, 'telegram');
     assert.equal(r.json.ocorrencia.tarde, false);
     const doOc = () => s.pushes.filter((p) => p.tag === 'lembrete-' + oc.id).length;

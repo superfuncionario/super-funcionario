@@ -42,7 +42,7 @@ async function montar(extra) {
   const servidor = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const quem = req.headers['x-quem'] || 'dono';
-    const sessao = quem === 'dono' ? { usuario: 'danilo' } : { usuario: `agente:${quem}`, via: 'caixa', agente: quem };
+    const sessao = quem === 'dono' ? { usuario: 'carlos' } : { usuario: `agente:${quem}`, via: 'caixa', agente: quem };
     if (!(await avisos.tratar(req, res, url, sessao))) { res.writeHead(404); res.end('fora'); }
   });
   await new Promise((r) => servidor.listen(0, '127.0.0.1', r));
@@ -241,9 +241,9 @@ test('injeção: resumo_do_dia encobre os anteriores, max_chars corta, pela caix
 
 test('textoInjecao corta os mais antigos e conta os omitidos; injetaveisPara respeita a janela', () => {
   const lista = [1, 2, 3, 4].map((i) => ({ id: i, agente: 'lara', tipo: 'entrega', texto: 'x'.repeat(100), criado_em: T0, link: null, assunto: null }));
-  const t = textoInjecao(lista, { maxChars: 330, dono: 'o Danilo' });
+  const t = textoInjecao(lista, { maxChars: 330, dono: 'o Carlos' });
   assert.ok(t.omitidos >= 1 && t.texto.length <= 330);
-  assert.match(t.texto, /ordens de o Danilo/);
+  assert.match(t.texto, /ordens de o Carlos/);
   assert.match(t.texto, /#4/);
   assert.doesNotMatch(t.texto, /#1\b/);
   const av = [{ id: 1, agente: 'lara', para: ['todos'], tipo: 'entrega', texto: 'a', criado_em: T0 - 8 * 86400000 }, { id: 2, agente: 'lara', para: ['todos'], tipo: 'entrega', texto: 'b', criado_em: T0 }];

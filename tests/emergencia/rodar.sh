@@ -57,7 +57,7 @@ case "$1" in
 esac'
   fake systemd-run 'echo "systemd-run $*" >>"$FAKE/chamadas.log"; touch "$FAKE/timer-ativo"'
   fake tailscale '
-if [[ -f "$FAKE/ts-logado" ]]; then echo "100.64.0.1 vps danilo linux -"; else echo "Logged out."; exit 1; fi'
+if [[ -f "$FAKE/ts-logado" ]]; then echo "100.64.0.1 vps carlos linux -"; else echo "Logged out."; exit 1; fi'
   fake ip '
 if [[ -f "$FAKE/if-tailscale0" && "$*" == *tailscale0* ]]; then echo "tailscale0 UNKNOWN 0.0.0.0"; else echo "Device does not exist" >&2; exit 1; fi'
   fake nft '

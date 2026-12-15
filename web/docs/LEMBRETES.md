@@ -114,7 +114,7 @@ escrevem. `hora`, `dias` e companhia no nível de cima voltam 400 lembrando que 
   "adiada_ate": null,
   "adiamentos": 0,
   "feito_em": "2026-10-20T14:31:40-03:00",
-  "feito_por": "dono:danilo",
+  "feito_por": "dono:carlos",
   "feito_origem": "telegram",
   "tarde": false,
   "encerrada_em": "2026-10-20T14:31:40-03:00",

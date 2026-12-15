@@ -132,7 +132,7 @@ cat > "$ADIR/FALAS.md.tmpl" <<'FIM'
   > Travei e não saio sozinho.
 FIM
 bash "$PLUGIN/scripts/install-core.sh" seed-persona \
-    --workspace "$WS2" --archetype exemplo --name "Otavio" --owner "Danilo" \
+    --workspace "$WS2" --archetype exemplo --name "Otavio" --owner "Carlos" \
     > "$WS2/seed.log" 2>&1
 P2="$WS2/PERSONALITY.md"
 if grep -q "Travei e não saio sozinho" "$P2" 2>/dev/null; then
@@ -158,7 +158,7 @@ fi
 # tem que respeitar a mesma regra, senao ela vira uma porta dos fundos.
 printf '# Personalidade de Otavio\n\n| Extroversão | 5/10 | x |\n\n<!-- FALAS:INICIO -->\n> Falo do meu jeito.\n<!-- FALAS:FIM -->\n' > "$P2"
 bash "$PLUGIN/scripts/install-core.sh" seed-persona \
-    --workspace "$WS2" --archetype exemplo --name "Otavio" --owner "Danilo" \
+    --workspace "$WS2" --archetype exemplo --name "Otavio" --owner "Carlos" \
     > "$WS2/seed2.log" 2>&1
 if grep -q "Falo do meu jeito" "$P2" && ! grep -q "Travei e não saio sozinho" "$P2"; then
     ok "11. rodar o seed de novo NAO reescreve a voz de um agente que ja existe"

@@ -276,7 +276,7 @@ test('casa de root é recusada, com um aviso só', { skip: !souRoot }, async () 
 });
 
 test('quemChamou separa dono e agente', () => {
-  assert.deepEqual(quemChamou({ usuario: 'danilo' }), { tipo: 'dono', usuario: 'danilo' });
+  assert.deepEqual(quemChamou({ usuario: 'carlos' }), { tipo: 'dono', usuario: 'carlos' });
   assert.deepEqual(quemChamou({ usuario: 'agente:luna', via: 'caixa', agente: 'luna' }), { tipo: 'agente', slug: 'luna' });
 });
 

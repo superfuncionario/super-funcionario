@@ -202,7 +202,7 @@ test('CLI: guardar pelo stdin, listar, aplicar (podman falso) e revogar; o valor
     const l = cli(s, ['listar', 'ana', '--json']);
     assert.equal(l.status, 0); assert.equal(JSON.parse(l.stdout).chaves[0].envName, 'OPENAI_API_KEY'); assert.ok(!l.stdout.includes(VALOR));
     assert.equal(cli(s, ['aplicar', 'ana'], '', { PATH }).status, 0);
-    const r = cli(s, ['revogar', 'ana', 'OPENAI_API_KEY', '--quem', 'Danilo']);
+    const r = cli(s, ['revogar', 'ana', 'OPENAI_API_KEY', '--quem', 'Carlos']);
     assert.equal(r.status, 0, r.stderr);
   } finally { s.limpa(); }
 });

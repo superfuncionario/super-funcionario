@@ -1,6 +1,6 @@
 # Contrato: seguranca/boletins.json (repositório do Super Funcionário), versão 2
 
-Quem escreve: `ronda.py boletim publicar <id> --aprovado-por-danilo` (repo ronda-seguranca), via PR que a equipe aprova.
+Quem escreve: `ronda.py boletim publicar <id> --aprovado-por-carlos` (repo ronda-seguranca), via PR que a equipe aprova.
 Quem lê: o Super Funcionário instalado no cliente (painel web).
 
 ```json

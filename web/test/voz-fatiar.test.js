@@ -7,7 +7,7 @@ const normaliza = (t) => t.split(/\s+/).filter(Boolean).join(' ');
 const vozComChave = () => criarVoz({ env: { ELEVENLABS_API_KEY: 'chave-falsa', ELEVENLABS_VOICE_ID: 'abcdefghij12' }, log: () => {} });
 
 test('fatiar: texto curto é um pedaço só', () => {
-  assert.deepEqual(fatiarParaTts('Oi, Danilo. Tudo certo.'), ['Oi, Danilo. Tudo certo.']);
+  assert.deepEqual(fatiarParaTts('Oi, Carlos. Tudo certo.'), ['Oi, Carlos. Tudo certo.']);
 });
 
 test('fatiar: ~4000 caracteres viram vários pedaços, o 1º até 450, os outros até 1200, sem perder nada', () => {

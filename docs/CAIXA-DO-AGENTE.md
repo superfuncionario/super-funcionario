@@ -94,7 +94,7 @@ No handler da rota, quem chamou vem da sessão:
 ```js
 const { quemChamou } = require('./lib/caixa-agente');
 const quem = quemChamou(sessao);
-// { tipo: 'dono',   usuario: 'danilo' }        sessão do navegador
+// { tipo: 'dono',   usuario: 'carlos' }        sessão do navegador
 // { tipo: 'agente', slug: 'luna' }             pedido vindo da caixa da Luna
 if (quem.tipo === 'agente' && quem.slug !== agenteAlvo.slug) {
   return H.erroJson(res, 403, `O agente ${quem.slug} só mexe nos próprios lembretes, não nos de ${agenteAlvo.slug}.`);

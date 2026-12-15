@@ -64,8 +64,8 @@ Skills, Rotinas, Operações, runner, working memory, MEMORY.md, Big Five, "card
 **Regra:** um nome por coisa, em português, igual no menu, no título, na visita e na conversa. Nome de arquivo ou de unidade técnica só aparece em "ver detalhes". O glossário abaixo é a fonte única.
 
 ### T6. Nomes internos e histórias de desenvolvimento vazando para o aluno
-O passo da Pasta fala do que "só o Danilo alcança". O passo do Cofre conta que "em agosto de 2026 descobriu-se que um cofre antigo entregava quase todas as chaves". "Dono" aparece como papel do usuário (Mesa).
-**Regra:** nenhum nome de pessoa da equipe e nenhuma história do desenvolvimento nos textos do produto. O usuário é sempre "você". Revisar todos os textos com uma busca por "Danilo", "Admin" (quando não for o agente), "dono" e datas de 2026.
+O passo da Pasta fala do que "só o Carlos alcança". O passo do Cofre conta que "em agosto de 2026 descobriu-se que um cofre antigo entregava quase todas as chaves". "Dono" aparece como papel do usuário (Mesa).
+**Regra:** nenhum nome de pessoa da equipe e nenhuma história do desenvolvimento nos textos do produto. O usuário é sempre "você". Revisar todos os textos com uma busca por "Carlos", "Admin" (quando não for o agente), "dono" e datas de 2026.
 
 ### T7. Ícones sem rótulo no celular
 No topo da Conversa, cinco ícones soltos (🦞 📋 🖥 ⏰ 👁). "🖥 Sessões" vira só o ícone ao lado do "Tutorial". Os "?" têm cerca de 24 px.
@@ -150,9 +150,9 @@ Os defeitos da seção 2 devem ser corrigidos primeiro, qualquer que seja a orde
 | 22 | ALTA | Painel, Cofre | Botão "revogar" sem aviso do efeito | Na confirmação: "Isto tira a chave do cofre. Para parar a cobrança, cancele a chave também no site do serviço." | P |
 | 23 | ALTA | Painel, Skills | Descrições escritas para o agente: "Marca, lista e desmarca compromissos de verdade do agente NA MAQUINA... Use SEMPRE que o dono pedir..." | Mostrar só a primeira frase ("Marca tarefas para ele fazer sozinho na hora certa."). O resto fica em "Ver tudo". Caminho de pasta fora do cabeçalho. | M |
 | 24 | ALTA | Painel, Custos | Coluna "TAG" com `req_011Cg9w...` em 140 linhas e "sem teto de gastos configurado" sem dizer como definir | Esconder a coluna. Texto: "Quer um limite? Peça na Conversa: 'me avisa se passar de US$ 20 no mês'." | P |
-| 25 | ALTA | Painel, Status | JSON e comentário HTML crus, "Último sinal --" ao lado de "Ativo" (D10, D13) | Mostrar "Pessoas: Danilo (meu criador)" em vez do JSON e esconder comentários. "Último sinal: agora", ou "ainda sem registro (normal logo após ligar)". | M |
+| 25 | ALTA | Painel, Status | JSON e comentário HTML crus, "Último sinal --" ao lado de "Ativo" (D10, D13) | Mostrar "Pessoas: Carlos (meu criador)" em vez do JSON e esconder comentários. "Último sinal: agora", ou "ainda sem registro (normal logo após ligar)". | M |
 | 26 | ALTA | Painel, Aplicativos | "Quem instala é ele mesmo, escrevendo o arquivo .dgclaw/apps.json no espaço dele." | "Aqui ficam os mini aplicativos que ele cria para você (um quadro de tarefas, um painel...). Peça na Conversa: 'cria um aplicativo para...'." | P |
-| 27 | ALTA | Painel, visitas de Pasta e Cofre | Frase com o nome do Danilo e a história de agosto de 2026 (T6) | Pasta: "Antes, para mandar um arquivo ao agente era preciso mexer no servidor. Agora é só clicar em Subir arquivo." Cofre: "Cada agente tem o próprio cofre: um agente não enxerga a chave do outro." | P |
+| 27 | ALTA | Painel, visitas de Pasta e Cofre | Frase com o nome do Carlos e a história de agosto de 2026 (T6) | Pasta: "Antes, para mandar um arquivo ao agente era preciso mexer no servidor. Agora é só clicar em Subir arquivo." Cofre: "Cada agente tem o próprio cofre: um agente não enxerga a chave do outro." | P |
 | 28 | ALTA | Conversa, barra de digitação | Microfone azul grande e "Enviar" azul menor; o tutorial fala em "seta verde" (D5) | "Enviar" como o botão principal (maior, verde). Microfone secundário. Nos textos: "toque na seta de enviar". | P |
 
 ### MEDIA (incomoda)

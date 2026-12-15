@@ -59,7 +59,7 @@ def texto_de(eventos):
     return [(e["origin"], e.get("via"), e["text"]) for e in eventos]
 
 
-CANAL = '<channel source="plugin:telegram:telegram" user="Danilo">'
+CANAL = '<channel source="plugin:telegram:telegram" user="Carlos">'
 
 print("\n1. o canal do painel (<dgchat>), que é o padrão")
 p = escrever([
